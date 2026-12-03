@@ -3,7 +3,7 @@
 // Раз на хвилину кладе знімок у змінну репозиторію SENSOR, а на подіях ще й будить бота (workflow_dispatch).
 // Плата і роутер живляться від ДБЖ, тому під час відключення датчик на зв'язку.
 // Оновлення: підняти FW_VER і запустити release.sh - плата сама поставить реліз протягом години, з відкатом.
-// Дроти: PZEM 5V -> 3V3 (рівні 3.3 В, GPIO ESP32 не терплять 5 В), GND -> GND, PZEM TX -> GPIO16, PZEM RX -> GPIO17.
+// Дроти: PZEM 5V -> GPIO4 (живлення з ноги, щоб плата могла перезапустити завислий PZEM; рівні 3.3 В, GPIO ESP32 не терплять 5 В), GND -> GND, PZEM TX -> GPIO16, PZEM RX -> GPIO17.
 // Якщо PZEM на 3.3 В не відповідає - живлення на VIN (5 В). Котушка струму не потрібна: міряємо лише напругу.
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -22,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 7 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 8 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -55,9 +55,12 @@ void endX(uint32_t t) {
   if (t - x.s >= 60 || x.pk >= 260 || x.pk <= 190) kick = true;
 }
 
-bool sw = false, pz = false; int nanCnt = 0; // sw: RX/TX міняні місцями програмно; pz: PZEM відповідає
+bool sw = false, swok = false, pz = false; int nanCnt = 0, dead = 0; // sw: RX/TX міняні місцями програмно; pz: PZEM відповідає
 
 void pins() { Serial2.end(); Serial2.begin(9600, SERIAL_8N1, sw ? 17 : 16, sw ? 16 : 17); }
+const int PZ_PWR = 4;
+// PZEM після відключення світла зависає (відповів раз і замовк, оживав лише від перезапуску плати): знімаємо йому живлення
+void pzReset() { Serial2.end(); digitalWrite(PZ_PWR, LOW); delay(1500); digitalWrite(PZ_PWR, HIGH); delay(300); pins(); }
 
 // Жива сторінка в домашньому Wi-Fi: http://svitlo.local (або IP з поля ip у SENSOR), щосекунди видно, чи відповідає PZEM.
 // Для монтажу: перетикаєш дроти і одразу бачиш результат.
@@ -77,8 +80,11 @@ void sample() {
   pz = !isnan(r);
   if (pz) lastPz = up();
   // PZEM мовчить - пробуємо інший порядок RX/TX, щоб не перетикати дроти руками; робочий запам'ятовуємо
-  if (!pz && ++nanCnt >= 5) { nanCnt = 0; sw = !sw; pins(); }
-  if (pz) { nanCnt = 0; if (cfg.getBool("sw", false) != sw) cfg.putBool("sw", sw); }
+  // коли порядок уже підтверджено, не перебираємо: часте перемикання ніг могло саме вішати UART
+  if (!pz && !swok && ++nanCnt >= 5) { nanCnt = 0; sw = !sw; pins(); }
+  if (pz) { nanCnt = 0; dead = 0; if (cfg.getBool("sw", false) != sw) cfg.putBool("sw", sw); if (!swok) cfg.putBool("swok", swok = true); }
+  // мовчить 30 с: перезапуск живлення PZEM; під час відключення світла теж нешкідливо
+  else if (++dead % 30 == 0) pzReset();
   bool live = !isnan(r) && r > 100;
   v = live ? r : 0;
   if (live) recent[ri++ % 5] = r;
@@ -194,8 +200,9 @@ void setup() {
   if (cfg.getString("tok") != GH_TOKEN) cfg.putString("tok", GH_TOKEN);
 #endif
   tok = cfg.getString("tok");
-  sw = cfg.getBool("sw", false);
-  if (sw) pins();
+  pinMode(PZ_PWR, OUTPUT); digitalWrite(PZ_PWR, HIGH);
+  sw = cfg.getBool("sw", false); swok = cfg.getBool("swok", false);
+  delay(300); pins();
   // ставили реліз, а працює старіша версія = реліз відкотився; більше його не пробуємо
   if (cfg.getInt("try", 0) > FW_VER) cfg.putInt("bad", cfg.getInt("try"));
 #ifdef WIFI_SSID
