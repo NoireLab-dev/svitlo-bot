@@ -5,6 +5,7 @@ export const NORM = [207, 253] // 230 В ±10%: тривога з 254 і 206 В 
 const ZUBR = { hi: 255, back: 120 } // реле в щитку (ZUBR D25): вимикає від 255 В, повертає світло через 2 хв спокійної мережі (новий стрибок - відлік спочатку)
 const LOW_MIN = 300, X_GAP = 7200 // низька напруга - пост від 5 хв; нова подія з напругою не раніше ніж за 2 год після попередньої
 const OFF = ["off", "maybe"]
+const LOG_FROM = 1796330280 // 03.12.2026 22:38: раніше - наладка датчика (PZEM мовчав), у підсумки не беремо
 
 const at = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
 export const D = (sec) => {
@@ -84,6 +85,10 @@ export function sensorPlan(S, slotAt, mem, now) {
       continue
     }
     if (e && d < 120) continue // моргнуло
+    // вимкнули раніше графіка: планове вимкнення в межах 3 год, і світло так і не повернулось до нього
+    let T0 = Math.ceil(s / 1800) * 1800
+    while (T0 - s <= 3 * 3600 && !OFF.includes(slotAt(T0))) T0 += 1800
+    const early = T0 - s <= 3 * 3600 && (!e || e >= T0)
     const key = `o:${s}`, ask = mem.asked[s]
     if (isMine(s) || mem.done[key]) continue
     if (!ask && !mem.msgs[key]) {
@@ -95,7 +100,9 @@ export function sensorPlan(S, slotAt, mem, now) {
     }
     const waited = ask && now - ask.at >= 600
     if (!mem.msgs[key] && ask?.ans !== "ch" && !(waited && (!e || d >= 600))) continue
-    want(key, true, e ? { text: `⚫️ Світла не було поза графіком: ${at(s)}–${at(e)}, ${D(d)} (за датчиком)`, loud: false, done: true }
+    const ahead = `⚫️ Світло вимкнули о ${at(s)}, на ${D(T0 - s)} раніше графіка: за графіком вимкнення з ${at(T0)} (за датчиком)`
+    want(key, true, early ? { text: ahead, loud: !e, done: !!e }
+      : e ? { text: `⚫️ Світла не було поза графіком: ${at(s)}–${at(e)}, ${D(d)} (за датчиком)`, loud: false, done: true }
       : { text: `⚫️ Світло зникло о ${at(s)} поза графіком, немає вже ${D(d)} (за датчиком)`, loud: true })
   }
 
@@ -104,8 +111,14 @@ export function sensorPlan(S, slotAt, mem, now) {
     const a = slotAt(T - 1), b = slotAt(T)
     if (!a || !b || a === b || a === "maybe" || b === "maybe" || T - 900 < from) continue
     if (b === "off") {
-      if (outs.some(([s, e]) => s <= T + 600 && (!e || e > T - 900))) continue // вимкнули вчасно або вже не було
       let E = T; while (slotAt(E) === "off") E += 1800
+      const o = outs.find(([s, e]) => s <= T + 600 && (!e || e > T - 900))
+      if (o) { // вимкнули вчасно або вже не було; дали раніше графіка - пишемо, коли світло трималось 5 хв і не зникло знову
+        const [os, oe] = o
+        if (oe && oe >= T && oe < E - 600 && S.on && now - oe >= 300 && !isMine(os) && !outs.some(([s]) => s > oe && s < E))
+          want(`eon:${T}`, now - oe < 1800, { text: `💡 Світло дали о ${at(oe)}, на ${D(E - oe)} раніше графіка: за графіком мали о ${at(E)} (за датчиком)`, loud: true, done: true })
+        continue
+      }
       const late = outs.find(([s]) => s > T + 600 && s < E)
       want(`lo:${T}`, late ? now - late[0] < 1800 : now - E < 1800,
         late ? { text: `💡 Світло вимкнули о ${at(late[0])}, на ${D(late[0] - T)} пізніше графіка (за датчиком)`, loud: false, done: true }
@@ -155,7 +168,7 @@ export function weekly(mem, now) {
   const d = new Date(now * 1000), wkKey = `w:${now - (now % 86400)}`
   if (d.getDay() !== 0 || d.getHours() < 20 || mem.lastWeek && now - mem.lastWeek < 5 * 86400) return
   mem.lastWeek = now
-  const L = (mem.log || []).filter((l) => now - l[1] < 7 * 86400)
+  const L = (mem.log || []).filter((l) => now - l[1] < 7 * 86400 && l[1] >= (mem.logFrom ?? LOG_FROM))
   const isTrip = (l) => l[3] > NORM[1] || (l[3] > 0 && l[3] < NORM[0]) || (l[2] - l[1] < 600 && l[3] >= ZUBR.hi - 15)
   const trips = L.filter((l) => l[0] === "p" && isTrip(l)), outs = L.filter((l) => l[0] === "p" && !isTrip(l) && l[2] - l[1] >= 120)
   const hi = L.filter((l) => l[0] === "x" && l[3] > NORM[1]), lo = L.filter((l) => l[0] === "x" && l[3] < NORM[0])
