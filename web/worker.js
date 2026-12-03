@@ -51,7 +51,7 @@ async function tick(env) {
     q.push(env.DB.prepare("INSERT OR REPLACE INTO s10 SELECT ?, MIN(v), MAX(v), MIN(o) FROM s1 WHERE t >= ? AND t < ? HAVING COUNT(*) > 0").bind(m - 600, m - 600, m))
     q.push(env.DB.prepare("DELETE FROM s1 WHERE t < ?").bind(now - 90000))
   }
-  if (m % 3600 === 0) q.push(env.DB.prepare("DELETE FROM s10 WHERE t < ?").bind(now - 8 * 86400), env.DB.prepare("DELETE FROM e WHERE s < ?").bind(now - 8 * 86400))
+  // s10 і події не чистимо: це журнал напруги для скарги в ДТЕК (за рік ~50 тис. рядків, D1 безкоштовно тримає 5 ГБ)
   if (q.length) await env.DB.batch(q)
   if (m % 300 === 0) await env.DB.prepare("INSERT OR REPLACE INTO c VALUES (1, ?)").bind(JSON.stringify(await history(env))).run()
 }
