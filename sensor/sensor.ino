@@ -1,6 +1,6 @@
 // Датчик світла й напруги для бота svitlo-bot: ESP32 + PZEM-004T v4 у звичайній розетці квартири.
 // Раз на секунду міряє напругу. Пропала напруга (PZEM живиться від мережі і замовкає) = світла немає.
-// Раз на хвилину кладе знімок у змінну репозиторію SENSOR, а на подіях ще й будить бота (workflow_dispatch).
+// Раз на 20 с кладе знімок у змінну репозиторію SENSOR, а на подіях ще й будить бота (workflow_dispatch).
 // Плата і роутер живляться від ДБЖ, тому під час відключення датчик на зв'язку.
 // Оновлення: підняти FW_VER і запустити release.sh - плата сама поставить реліз протягом години, з відкатом.
 // Дроти: PZEM 5V -> GPIO4 (живлення з ноги, щоб плата могла перезапустити завислий PZEM; рівні 3.3 В, GPIO ESP32 не терплять 5 В), GND -> GND, PZEM TX -> GPIO16, PZEM RX -> GPIO17.
@@ -22,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 9 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 10 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -230,7 +230,7 @@ void loop() {
   static uint32_t lastLog = 0;
   if (up() - lastLog >= 5) { lastLog = up(); Serial.printf("V=%.1f світло=%d wifi=%d\n", v, on, WiFi.status() == WL_CONNECTED); }
 
-  if (WiFi.status() == WL_CONNECTED && base && (up() - lastPatch >= 60 || ((kick || dirty) && up() - lastPatch >= 10))) report();
+  if (WiFi.status() == WL_CONNECTED && base && (up() - lastPatch >= 20 || ((kick || dirty) && up() - lastPatch >= 10))) report();
   // оновлення: перша перевірка через 2 хв після старту, далі щогодини, і не посеред події
   if (WiFi.status() == WL_CONNECTED && verified && !kick && !dirty && !inX && up() >= 120 && (!lastFw || up() - lastFw >= 3600)) checkFw();
   // 30 хв без жодного вдалого звіту - перезапуск (Wi-Fi чи TLS могли зависнути)

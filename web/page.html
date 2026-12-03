@@ -84,7 +84,9 @@ function drawChart() {
   if (!H) return
   const W = 340, Hh = 150, top = 6, x0 = 28, now = Date.now() / 1000, span = mode === "day" ? 86400 : 7 * 86400, t0 = now - span
   const X = (t) => x0 + (t - t0) / span * (W - x0), Y = (v) => top + (1 - (Math.min(Y1, Math.max(Y0, v)) - Y0) / (Y1 - Y0)) * (Hh - top)
-  const rows = mode === "day" ? H.day.map(([t, v, o]) => [t, v, v, o]) : H.week, step = mode === "day" ? 60 : 600
+  // історія збирається раз на 5 хв: свіжий замір дописуємо в кінець, щоб лінія не стояла
+  const live = S && S.t > (H.day.at(-1)?.[0] ?? 0) ? [[S.t, S.v, S.v, S.on]] : []
+  const rows = mode === "day" ? [...H.day.map(([t, v, o]) => [t, v, v, o]), ...live] : H.week, step = mode === "day" ? 60 : 600
   let g = `<rect x="${x0}" y="${Y(HI)}" width="${W - x0}" height="${Y(LO) - Y(HI)}" fill="var(--band)"/>`
   for (const v of [190, 207, 230, 253, 270]) g += `<line x1="${x0}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="${v === 230 ? 0 : 1}"/><text x="${x0 - 4}" y="${Y(v) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${v}</text>`
   // світла не було: сірі смуги внизу
@@ -127,11 +129,11 @@ function drawEv() {
 }
 
 async function load(url) { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json() }
-async function refreshNow() { try { S = await load("/api/now"); drawNow() } catch { if (!S) $("now").innerHTML = `<div class="state">Не вдалося отримати дані</div><div class="sub">Спробую ще раз за 15 с</div>` } }
+async function refreshNow() { try { S = await load("/api/now"); drawNow(); drawChart() } catch { if (!S) $("now").innerHTML = `<div class="state">Не вдалося отримати дані</div><div class="sub">Спробую ще раз за 10 с</div>` } }
 async function refreshHist() { try { H = await load("/api/hist"); drawChart(); drawEv() } catch {} }
 for (const [b, m] of [["bDay", "day"], ["bWeek", "week"]]) $(b).onclick = () => { mode = m; $("bDay").setAttribute("aria-pressed", m === "day"); $("bWeek").setAttribute("aria-pressed", m === "week"); drawChart() }
 refreshNow(); refreshHist()
-setInterval(() => { if (!document.hidden) refreshNow() }, 15000)
+setInterval(() => { if (!document.hidden) refreshNow() }, 10000)
 setInterval(() => { if (!document.hidden) refreshHist() }, 300000)
 setInterval(drawNow, 5000)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshNow(); refreshHist() } })
