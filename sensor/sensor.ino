@@ -22,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 8 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 9 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -90,7 +90,8 @@ void sample() {
   if (live) recent[ri++ % 5] = r;
 
   // світло: два однакові виміри поспіль, щоб не смикатись від одного збою зв'язку з PZEM
-  if (on && !live && ++offCnt >= 2) {
+  // перші 10 с після старту PZEM ще прокидається: не рахуємо це відключенням
+  if (on && !live && up() > 10 && ++offCnt >= 2) {
     // стрибок або просадка за секунди до зникнення = спрацювало реле захисту: зберігаємо крайнє значення
     float mx = 0, mn = 999;
     for (float f : recent) if (f > 0) { mx = max(mx, f); mn = min(mn, f); }
