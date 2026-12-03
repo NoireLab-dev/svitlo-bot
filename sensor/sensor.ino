@@ -13,6 +13,8 @@
 #include <esp_ota_ops.h>
 #include <PZEM004Tv30.h>
 #include <time.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
 // secrets.h (не в git, шаблон secrets.example.h) лише для прошивки по USB: значення один раз пишуться в пам'ять плати (NVS).
 // Збірка для оновлення по повітрю (release.sh, -DOTA_BUILD) секретів не містить: файл лежить у публічному релізі.
 #if __has_include("secrets.h") && !defined(OTA_BUILD)
@@ -20,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 6 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 7 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -57,9 +59,23 @@ bool sw = false, pz = false; int nanCnt = 0; // sw: RX/TX міняні місц�
 
 void pins() { Serial2.end(); Serial2.begin(9600, SERIAL_8N1, sw ? 17 : 16, sw ? 16 : 17); }
 
+// Жива сторінка в домашньому Wi-Fi: http://svitlo.local (або IP з поля ip у SENSOR), щосекунди видно, чи відповідає PZEM.
+// Для монтажу: перетикаєш дроти і одразу бачиш результат.
+WebServer web(80);
+float raw = NAN; uint32_t lastPz = 0;
+const char LIVE[] PROGMEM = R"(<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>PZEM</title><style>body{font:20px system-ui;margin:0;display:grid;place-items:center;min-height:100vh;text-align:center;transition:background .2s}
+b{display:block;font-size:64px;margin:8px 0}small{opacity:.7}</style><div><div id=s>...</div><b id=v></b><small id=d></small></div>
+<script>async function t(){try{const j=await(await fetch('/j',{cache:'no-store'})).json();const ok=j.pz;
+document.body.style.background=ok?'#1b5e20':'#b71c1c';document.body.style.color='#fff';
+s.textContent=ok?'PZEM на связи':'PZEM молчит';v.textContent=ok?j.v.toFixed(1)+' В':'нет ответа';
+d.textContent=(ok?'':'последний ответ '+(j.last<0?'не было с включения':j.last+' с назад')+' · ')+'порядок RX/TX '+(j.sw?'наоборот':'прямой')+' · плата '+j.up+' с'}
+catch(e){document.body.style.background='#555';s.textContent='плата не отвечает'}}setInterval(t,1000);t()</script>)";
+
 void sample() {
-  float r = pzem.voltage();
+  float r = raw = pzem.voltage();
   pz = !isnan(r);
+  if (pz) lastPz = up();
   // PZEM мовчить - пробуємо інший порядок RX/TX, щоб не перетикати дроти руками; робочий запам'ятовуємо
   if (!pz && ++nanCnt >= 5) { nanCnt = 0; sw = !sw; pins(); }
   if (pz) { nanCnt = 0; if (cfg.getBool("sw", false) != sw) cfg.putBool("sw", sw); }
@@ -108,7 +124,7 @@ String eps(Ep* a, int n) {
 
 String snapshot() {
   return String("{\"t\":") + (base + up()) + ",\"up\":" + up() + ",\"on\":" + (on ? 1 : 0) + ",\"v\":" + String(v, 1) +
-         ",\"p\":" + eps(outs, nOut) + ",\"x\":" + eps(xs, nX) + ",\"fw\":" + FW_VER + ",\"pz\":" + (pz ? 1 : 0) + ",\"sw\":" + (sw ? 1 : 0) + "}";
+         ",\"p\":" + eps(outs, nOut) + ",\"x\":" + eps(xs, nX) + ",\"fw\":" + FW_VER + ",\"pz\":" + (pz ? 1 : 0) + ",\"sw\":" + (sw ? 1 : 0) + ",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
 }
 
 int gh(const char* method, const String& path, const String& body) {
@@ -188,11 +204,20 @@ void setup() {
   WiFi.begin(); // мережа, збережена в NVS при попередній прошивці
 #endif
   configTime(0, 0, "pool.ntp.org", "time.google.com");
+  web.on("/", [] { web.send_P(200, "text/html; charset=utf-8", LIVE); });
+  web.on("/j", [] {
+    web.send(200, "application/json", String("{\"pz\":") + (pz ? 1 : 0) + ",\"v\":" + (pz ? String(raw, 1) : "0") + ",\"sw\":" + (sw ? 1 : 0) +
+             ",\"up\":" + up() + ",\"last\":" + (lastPz ? (int)(up() - lastPz) : -1) + "}");
+  });
+  web.begin();
   Serial.printf("\nдатчик svitlo: старт, прошивка %d\n", FW_VER);
 }
 
 void loop() {
   if (up() - lastSample >= 1) { lastSample = up(); sample(); }
+  web.handleClient();
+  static bool mdns = false;
+  if (!mdns && WiFi.status() == WL_CONNECTED) mdns = MDNS.begin("svitlo");
   if (!base) { time_t t = time(nullptr); if (t > 1700000000) { base = t - up(); Serial.println("час є"); } }
   static uint32_t lastLog = 0;
   if (up() - lastLog >= 5) { lastLog = up(); Serial.printf("V=%.1f світло=%d wifi=%d\n", v, on, WiFi.status() == WL_CONNECTED); }
