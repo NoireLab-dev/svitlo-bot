@@ -40,6 +40,9 @@ async function tick(env) {
   const q = []
   if (now - S.t < 300) {
     q.push(env.DB.prepare("INSERT OR REPLACE INTO s1 VALUES (?, ?, ?)").bind(m, Math.round(S.v), S.on ? 1 : 0))
+    // плата перезапустилась посеред події: кінця вона вже не надішле, закриваємо моментом перезапуску
+    const boot = S.t - (S.up ?? 0)
+    q.push(env.DB.prepare("UPDATE e SET e = ? WHERE e = 0 AND s < ?").bind(boot, boot))
     // події з плати: лише свіжі або ще відкриті, щоб не переписувати старе
     for (const [k, list] of [["p", S.p], ["x", S.x]]) for (const [s, e, pk] of list || [])
       if (!e || now - e < 900) q.push(env.DB.prepare("INSERT INTO e VALUES (?, ?, ?, ?) ON CONFLICT(k, s) DO UPDATE SET e = excluded.e, pk = excluded.pk").bind(k, s, e, pk))

@@ -19,9 +19,9 @@ const STATE_FILE = "state.bin"
 const SENSOR = (() => { try { return JSON.parse(process.env.SENSOR || "null") } catch { return null } })()
 // SENSOR_LIVE=1 - пости датчика в канал і рядок у закріпі; інакше тестовий режим: усе лише власнику з позначкою 🧪
 const LIVE = process.env.SENSOR_LIVE === "1"
-// кнопка під карткою: сторінка з живою напругою (web/, Cloudflare Worker)
-const BTN_V = LIVE && 2 // піднімати, коли міняється кнопка: картки перепишуться
-const BTN = LIVE ? { reply_markup: JSON.stringify({ inline_keyboard: [[{ text: "⚡️ Напруга зараз і графік", url: "https://svitlo-fortuna.pages.dev" }]] }) } : {}
+// кнопка під карткою: сторінка з живою напругою (web/, Cloudflare Worker); є і в тестовому режимі датчика
+const BTN_V = 3 // піднімати, коли міняється кнопка: картки перепишуться
+const BTN = { reply_markup: JSON.stringify({ inline_keyboard: [[{ text: "⚡️ Напруга зараз і графік", url: "https://svitlo-fortuna.pages.dev" }]] }) }
 const DAYS = ["нд", "пн", "вт", "ср", "чт", "пт", "сб"]
 
 // ---------- дані ----------
@@ -152,6 +152,7 @@ async function tg(method, params, file) {
   const h = new Date().getHours()
   if (/^send/.test(method) && (h >= 23 || h < 7)) params = { ...params, disable_notification: true }
   if (DRY_RUN) { console.log("[dry]", method, params.chat_id ?? "", (params.caption || params.text || "").slice(0, 60)); return { message_id: 1 } }
+  params = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined))
   let body
   if (file && typeof file !== "string") {
     body = new FormData()
@@ -198,7 +199,10 @@ async function sendCard(chatId, sub, photo, caption, loud) {
   if (msg.gone) return false
   photo.id ||= msg.photo?.at(-1)?.file_id
   // стару картку видаляємо (з нею зникає і копія в групі обговорень); не вийшло (старша 48 год) - хоча б відкріпити
-  if (sub.msgId && !(await tg("deleteMessage", { chat_id: chatId, message_id: sub.msgId }))) await tg("unpinChatMessage", { chat_id: chatId, message_id: sub.msgId })
+  if (sub.msgId && !(await tg("deleteMessage", { chat_id: chatId, message_id: sub.msgId }))) {
+    await tg("unpinChatMessage", { chat_id: chatId, message_id: sub.msgId })
+    await tg("editMessageCaption", { chat_id: chatId, message_id: sub.msgId, caption: "Цей графік застарів. Актуальний у закріпі 👆" })
+  }
   await tg("pinChatMessage", { chat_id: chatId, message_id: msg.message_id, disable_notification: true })
   sub.msgId = msg.message_id
   return true
@@ -388,12 +392,14 @@ async function sensor(state) {
   for (const p of posts) {
     const msg = mem.msgs[p.key] ??= { ids: {} }
     const text = LIVE ? p.text : `🧪 Тест, у канал не пішло:\n${p.text}`
+    let ok = true
     if (msg.text !== p.text) for (const cid of LIVE ? Object.keys(state.subs) : [OWNER].filter(Boolean)) {
       try {
         if (msg.ids[cid]) await tg("editMessageText", { chat_id: cid, message_id: msg.ids[cid], text })
         else { const r = await tg("sendMessage", { chat_id: cid, text, disable_notification: !p.loud }); if (!r.gone) msg.ids[cid] = r.message_id }
-      } catch (e) { console.log(`датчик ${cid.slice(-4)}:`, e.message) }
+      } catch (e) { ok = false; console.log(`датчик ${cid.slice(-4)}:`, e.message) }
     }
+    if (!ok) continue
     msg.text = p.text
     if (p.done) mem.done[p.key] = 1
   }
