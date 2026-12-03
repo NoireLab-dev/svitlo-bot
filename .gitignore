@@ -4,3 +4,4 @@ grafik.png
 avatar/
 err.log
 sensor/secrets.h
+sensor/build/
