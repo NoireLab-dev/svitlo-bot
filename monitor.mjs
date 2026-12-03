@@ -204,6 +204,7 @@ async function sendCard(chatId, sub, photo, caption, loud) {
     await tg("editMessageCaption", { chat_id: chatId, message_id: sub.msgId, caption: "Цей графік застарів. Актуальний у закріпі 👆" })
   }
   await tg("pinChatMessage", { chat_id: chatId, message_id: msg.message_id, disable_notification: true })
+  await tg("deleteMessage", { chat_id: chatId, message_id: msg.message_id + 1 }).catch(() => {})
   sub.msgId = msg.message_id
   return true
 }
@@ -332,14 +333,14 @@ async function publish(page, state, res, f, joined) {
       } else if (needCard(id, sub)) {
         // картку в закріпі оновлюємо на місці: без нових постів і рядків «pinned Deleted message»
         const media = JSON.stringify({ type: "photo", media: photo.id || "attach://photo", caption, parse_mode: "HTML" })
-        const m = sub.msgId && !sub.retry && await tg("editMessageMedia", { chat_id: id, message_id: sub.msgId, media, ...BTN }, photo.id ? undefined : photo.png)
+        const m = sub.msgId && await tg("editMessageMedia", { chat_id: id, message_id: sub.msgId, media, ...BTN }, photo.id ? undefined : photo.png)
         if (m?.message_id || m?.same) photo.id ||= m.photo?.at(-1)?.file_id
         else ok = await sendCard(id, sub, photo, caption, false)
         // звук лише коли змінилось найближче: сьогодні, попередження ДТЕК, черга; завтра - тихо, тільки картка
         if (ok && newCard && /Увага|на сьогодні|Уточнили/.test(state.head)) {
           if (sub.alertId) await tg("deleteMessage", { chat_id: id, message_id: sub.alertId })
           const a = await tg("sendMessage", { chat_id: id, text: `${state.head.trim()}\nАктуальний графік у закріпі 👆`, parse_mode: "HTML" })
-          if (a?.message_id) sub.alertId = a.message_id
+          if (a?.message_id) { sub.alertId = a.message_id; sub.alertAt = Date.now() / 1000 }
         }
       }
       else if (sub.caption !== caption || sub.btn !== BTN_V) ok = !(await tg("editMessageCaption", { chat_id: id, message_id: sub.msgId, caption, parse_mode: "HTML", ...BTN }))?.gone
@@ -420,6 +421,11 @@ async function remind(state) {
     for (const [cid, sub] of Object.entries(state.subs)) if (sub.remindId && sub.remindAt && Date.now() / 1000 > sub.remindAt + 60) {
       await tg("deleteMessage", { chat_id: cid, message_id: sub.remindId }).catch(() => {})
       delete sub.remindId; delete sub.remindAt
+    }
+
+    for (const [cid, sub] of Object.entries(state.subs)) if (sub.alertId && Date.now() / 1000 > (sub.alertAt ?? 0) + 3600) {
+      await tg("deleteMessage", { chat_id: cid, message_id: sub.alertId }).catch(() => {})
+      delete sub.alertId; delete sub.alertAt
     }
 
     // нагадування: за 30 хв до вимкнення тихо, за 10 хв зі звуком, за 10 хв до увімкнення тихо
