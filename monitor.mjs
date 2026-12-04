@@ -439,7 +439,8 @@ async function remind(state) {
     // ДТЕК змінив графік після нагадування (12:50 «о 13:00», а о 12:48 вже перенесли на 14:00): виправляємо нагадування
     const live = reminders([...(c.today || []), ...(c.tomorrow || [])], nowMin, t0)
     for (const [cid, sub] of Object.entries(state.subs)) {
-      const k = sub.remindKey
+      // shortcut: нагадування, надіслані до 04.12 13:00, без remindKey - вважаємо їх про вимкнення; за добу можна прибрати
+      const k = sub.remindKey ?? (sub.remindAt && { id: `${sub.remindAt}:10`, t: Math.round((sub.remindAt - t0) / 60), off: true })
       if (!sub.remindId || !k || sub.remindFixed || live.some((x) => x.id === k.id)) continue
       const nx = live.find((x) => x.off === k.off)
       const text = k.off ? `🔄 ДТЕК змінив графік: вимкнення о ${hm(k.t % 1440)} не буде${nx ? `, наступне вимкнення о ${hm(nx.t % 1440)}` : ""}. Актуальний графік у закріпі 👆`
