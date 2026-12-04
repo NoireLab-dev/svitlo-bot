@@ -50,7 +50,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
   </section>
   <section class="card" id="gr" hidden></section>
   <section class="card"><h2>Події</h2><ul id="ev"><li class="empty">Поки нічого</li></ul></section>
-  <footer>Дані з датчика в квартирі будинку. Норма за законом 207–253 В.<br>Оновлюється сама кожні 15 с</footer>
+  <footer>Дані з датчика в квартирі будинку. Норма за законом 207–253 В.<br>Датчик надсилає заміри кожні 20 с, сторінка оновлюється сама</footer>
 </main>
 <script>
 const LO = 207, HI = 253, Y0 = 180, Y1 = 270, $ = (id) => document.getElementById(id)
@@ -162,7 +162,9 @@ function drawEv() {
     const d = (e || Date.now() / 1000) - s, low = k === "p" && pk < W_HI && lowTrip(xs, s)
     if (low) items.push([s, `🔻 Просадка напруги до ${low} В, реле відключало датчик${e ? ` на ${dur(d)}` : ""}`])
     else if (k === "p" && (pk >= W_HI || (pk >= Z_HI - 15 && e && d < 600 && d >= Z_BACK - 20))) items.push([s, `⚡️ Стрибок напруги${pk >= W_HI ? ` до ${pk} В` : ""}, реле відключало датчик${e ? ` на ${dur(d)}` : ""}`])
-    else if (k === "p" && (d >= 120 || !e)) { const g = slotAt(s), pl = g === null ? "" : g !== "on" || slotAt(s + 900) !== "on" ? " · за графіком" : " · поза графіком"
+    else if (k === "p" && (d >= 120 || !e)) { const g = slotAt(s), w = offs().find(([a, b]) => a <= s + 900 && s < b), now = Date.now() / 1000
+      const late = w && (e ? e - w[1] >= 600 && `, дали на ${dur(e - w[1])} пізніше графіка` : now - w[1] >= 600 && `, за графіком мали дати о ${hhmm(w[1])}`)
+      const pl = g === null ? "" : w ? ` · за графіком${late || ""}` : " · поза графіком"
       items.push([s, (e ? `⚫️ Світла не було до ${tm(e)}, ${dur(d)}` : `⚫️ Світла немає, вже ${dur(d)}`) + pl]) }
     else if (k === "x" && d >= (pk > HI ? 60 : 300)) items.push([s, `${pk > HI ? "📈 Висока" : "🔻 Низька"} напруга ${pk} В, трималась ${dur(d)}`])
   }
