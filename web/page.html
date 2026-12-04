@@ -96,7 +96,7 @@ function drawGr() {
     return `<li><time>${name}</time><span>${!d ? "графіка ще немає" : its.length ? its.map(([s, e, v]) => `<span class="chip ${v === "off" ? "na" : "lo"}" style="margin:0 4px 4px 0${e <= now ? ";opacity:.5" : ""}">${hhmm(s)}–${hhmm(e)}${v === "maybe" ? " можливо" : ""}</span>`).join("") : "без відключень"}</span></li>`
   }
   el.hidden = false
-  el.innerHTML = `<h2>Графік ДТЕК · черга 6.2</h2>${G.alert ? `<div class="sub" style="margin:0 0 8px;color:var(--hi)">⚠️ ДТЕК: ${G.alert}</div>` : ""}<ul>${row(1, "Сьогодні")}${row(2, "Завтра")}</ul><div class="sub">ДТЕК оновив ${G.upd || "—"}</div>`
+  el.innerHTML = `<h2>Графік ДТЕК · черга 6.2</h2>${G.alert ? `<div class="sub" style="margin:0 0 8px${/графік/i.test(G.alert) ? "" : ";color:var(--hi)"}">${/графік/i.test(G.alert) ? "ℹ️" : "⚠️"} ДТЕК: ${G.alert}</div>` : ""}<ul>${row(1, "Сьогодні")}${row(2, "Завтра")}</ul><div class="sub">ДТЕК оновив ${G.upd || "—"}</div>`
 }
 
 function drawNow() {
