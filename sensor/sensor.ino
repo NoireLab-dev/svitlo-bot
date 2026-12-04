@@ -22,13 +22,13 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 10 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 11 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
 String tok;
 Preferences cfg;
-const float LO = 206.5, HI = 253.5; // 230 В ±10%: 207-253 В норма, тривога з 206 і 254 після округлення
+const float LO = 210.5, HI = 249.5; // норма 207-253 В, але попереджаємо раніше: реле ZUBR рве з 255, тож подія з 250 і 210 В
 
 PZEM004Tv30 pzem(Serial2, 16, 17);
 
@@ -111,7 +111,7 @@ void sample() {
   bool bad = r > HI || r < LO;
   if (bad) {
     goodCnt = 0; lastOut = up();
-    if (!inX && ++badCnt >= 3) { inX = true; x60 = false; dirty = true; push(xs, nX, {up() - 2, 0, (uint16_t)lroundf(r)}); }
+    if (!inX && ++badCnt >= 3) { inX = true; x60 = false; dirty = true; if (r > HI) kick = true; // висока - будимо бота одразу push(xs, nX, {up() - 2, 0, (uint16_t)lroundf(r)}); }
     if (inX) {
       Ep& x = xs[nX - 1];
       if (x.pk > HI ? r > x.pk : r < x.pk) x.pk = lroundf(r);

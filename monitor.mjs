@@ -149,8 +149,9 @@ function cardHtml(rows, updated) {
 const GONE = /blocked|deactivated|chat not found|user is deactivated/
 async function tg(method, params, file) {
   // тиха ніч 23:00-07:00 (TZ Europe/Kyiv): нічого не дзвонить
-  const h = new Date().getHours()
-  if (/^send/.test(method) && (h >= 23 || h < 7)) params = { ...params, disable_notification: true }
+  // urgent (небезпечна напруга зараз) дзвонить і вночі
+  const h = new Date().getHours(), { urgent, ...rest } = params
+  params = /^send/.test(method) && (h >= 23 || h < 7) && !urgent ? { ...rest, disable_notification: true } : rest
   if (DRY_RUN) { console.log("[dry]", method, params.chat_id ?? "", (params.caption || params.text || "").slice(0, 60)); return { message_id: 1 } }
   params = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined))
   let body
@@ -397,12 +398,20 @@ async function sensor(state) {
     if (msg.text !== p.text) for (const cid of LIVE ? Object.keys(state.subs) : [OWNER].filter(Boolean)) {
       try {
         if (msg.ids[cid]) await tg("editMessageText", { chat_id: cid, message_id: msg.ids[cid], text })
-        else { const r = await tg("sendMessage", { chat_id: cid, text, disable_notification: !p.loud }); if (!r.gone) msg.ids[cid] = r.message_id }
+        else { const r = await tg("sendMessage", { chat_id: cid, text, disable_notification: !p.loud, urgent: p.urgent }); if (!r.gone) msg.ids[cid] = r.message_id }
       } catch (e) { ok = false; console.log(`датчик ${cid.slice(-4)}:`, e.message) }
     }
     if (!ok) continue
     msg.text = p.text
     if (p.done) mem.done[p.key] = 1
+    if (p.del) msg.delAt = now + 3600
+  }
+  // відпрацьовані попередження про напругу прибираємо з каналу (старі пости реле «уже минуло» - одразу)
+  for (const [k, msg] of Object.entries(mem.msgs)) {
+    if (k.startsWith("t:") && mem.done[k] && !msg.delAt) msg.delAt = now
+    if (!msg.delAt || msg.delAt > now) continue
+    for (const [cid, id] of Object.entries(msg.ids)) await tg("deleteMessage", { chat_id: cid, message_id: id }).catch((e) => console.log("видалити:", e.message))
+    msg.ids = {}; delete msg.delAt
   }
   prune(mem, now)
 }
@@ -487,28 +496,34 @@ if (process.argv[2] === "test") {
   mem = { asked: { [tt(14)]: { at: tt(14, 3), ans: "me" } }, pause: { since: tt(14, 4), until: "on" } }
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 30)).posts.length, 0)
   r = run({ on: 1, v: 231, p: [[tt(14), tt(15), 0]] }, mem, tt(15, 5)); assert.equal(mem.pause, undefined); assert.match(r.owner[0].text, /знову стежить/)
-  // спрацював захист від стрибка, коротке моргання без стрибка - мовчимо
-  r = run({ on: 1, v: 230, p: [[tt(14), tt(14, 0) + 40, 268], [tt(14, 2), tt(14, 2) + 30, 230]] }, {}, tt(14, 5))
-  assert.deepEqual(r.posts.map((p) => p.text), ["⚡️ О 14:00 стрибок напруги в мережі до 268 В. Реле захисту в квартирі з датчиком відключало живлення на 40 с. Без реле напруги техніка в цей час під ударом (за датчиком)"])
-  // пік проскочив між замірами (243 В), але світло повернулось через 2 хв = затримка ZUBR -> теж захист; 10 хв без світла -> ні
-  r = run({ on: 1, v: 230, p: [[tt(14), tt(14, 2) + 5, 243]] }, {}, tt(14, 5))
-  assert.deepEqual(r.posts.map((p) => p.text), ["⚡️ О 14:00 стрибок напруги в мережі. Реле захисту в квартирі з датчиком відключало живлення на 2 хв. Без реле напруги техніка в цей час під ударом (за датчиком)"])
+  // захист від стрибка спрацював і вже минув: каналу нічого (лише журнал); 10 хв без світла з 243 В - звичайне відключення
+  assert.equal(run({ on: 1, v: 230, p: [[tt(14), tt(14, 0) + 40, 268], [tt(14, 2), tt(14, 2) + 30, 230]] }, {}, tt(14, 5)).posts.length, 0)
+  assert.equal(run({ on: 1, v: 230, p: [[tt(14), tt(14, 2) + 5, 243]] }, {}, tt(14, 5)).posts.length, 0)
   r = run({ on: 1, v: 230, p: [[tt(14), tt(14, 10), 243]] }, {}, tt(14, 12))
   assert.equal(r.posts.length, 0); assert.equal(r.owner.length, 1)
-  // висока напруга: триває -> пост, закінчилась -> підсумок; 30 с у межах 255 - тиша
-  r = run({ on: 1, v: 258, x: [[tt(14), 0, 262]] }, {}, tt(14, 4))
-  assert.equal(r.posts[0].text, "⚡️ Висока напруга: зараз 258 В, триває 4 хв, максимум 262 В (за датчиком)")
-  r = run({ on: 1, v: 230, x: [[tt(14), tt(14, 14), 268], [tt(14, 15), tt(14, 15) + 30, 255]] }, {}, tt(14, 20))
-  assert.deepEqual(r.posts.map((p) => p.text), ["⚡️ Висока напруга 14:00–14:14: трималась 14 хв, максимум 268 В (за датчиком). Зараз норма"])
-  // повторні стрибки: ZUBR тримав квартиру 4,5 хв (пік 243 між замірами) -> теж захист
-  r = run({ on: 1, v: 230, p: [[tt(14), tt(14, 4) + 30, 243]] }, {}, tt(14, 6))
-  assert.match(r.posts[0].text, /відключало живлення на 5 хв, бо мережа скакала/)
-  // низька: 3 хв - тиша, 6 хв - тихий пост; нова подія за 2 год - не пишемо
-  assert.equal(run({ on: 1, v: 200, x: [[tt(14), 0, 199]] }, {}, tt(14, 3)).posts.length, 0)
-  mem = {}; r = run({ on: 1, v: 200, x: [[tt(14), 0, 198]] }, mem, tt(14, 6))
-  assert.deepEqual(r.posts.map((p) => [p.text, p.loud]), [["🔻 Низька напруга: зараз 200 В, триває 6 хв, мінімум 198 В (за датчиком)", false]])
+  // висока з 250 В: пост одразу, гучно і вночі; скінчилась - той самий пост «в нормі», видалиться за годину
+  mem = {}; r = run({ on: 1, v: 251, x: [[tt(2, 7), 0, 252]] }, mem, tt(2, 7, 30))
+  assert.deepEqual(r.posts.map((p) => [p.text, p.loud, p.urgent]), [["⚡️ Висока напруга: зараз 251 В, максимум 252 В, на межі норми. Краще вимкнути чутливу техніку (за датчиком)", true, true]])
+  mem.msgs[r.posts[0].key] = { ids: {}, text: r.posts[0].text }
+  r = run({ on: 1, v: 240, x: [[tt(2, 7), tt(2, 9), 258]] }, mem, tt(2, 11))
+  assert.deepEqual(r.posts.map((p) => [p.text, p.del]), [["✅ Напруга знову в нормі. Висока напруга була 02:07–02:09, максимум 258 В (за датчиком)", true]])
+  // стрибок перейшов у спрацювання реле: кінець пишемо так
+  assert.match(run({ on: 0, v: 0, x: [[tt(2, 7), tt(2, 8), 252]], p: [[tt(2, 8), 0, 252]] }, { msgs: { [`x:${tt(2, 7)}`]: { ids: {} } } }, tt(2, 9)).posts[0].text, /02:07–02:08, максимум 252 В, далі світло зникло/)
+  // подія минула до того, як бот її побачив - мовчимо
+  assert.equal(run({ on: 1, v: 230, x: [[tt(14), tt(14, 2), 262]] }, {}, tt(14, 5)).posts.length, 0)
+  // реле тримає квартиру довго (повторні стрибки): з 5 хв гучний пост, кінець - коротко і на видалення
+  assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 268]] }, {}, tt(14, 3)).posts.length, 0)
+  mem = {}; r = run({ on: 0, v: 0, p: [[tt(14), 0, 268]] }, mem, tt(14, 7))
+  assert.match(r.posts[0].text, /стрибок напруги в мережі до 268 В\. Реле захисту в квартирі з датчиком тримає живлення відключеним уже 7 хв/); assert.equal(r.owner.length, 0)
   mem.msgs[r.posts[0].key] = { ids: {} }
-  r = run({ on: 1, v: 230, x: [[tt(14), tt(14, 20), 195], [tt(15), 0, 201]] }, mem, tt(15, 10))
+  r = run({ on: 1, v: 230, p: [[tt(14), tt(14, 9), 268]] }, mem, tt(14, 10))
+  assert.deepEqual(r.posts.map((p) => [p.text, p.del]), [["⚡️ О 14:00 стрибок напруги в мережі до 268 В. Реле в квартирі з датчиком тримало живлення відключеним 14:00–14:09, зараз світло є (за датчиком)", true]])
+  // низька з 210 В: хвилина - тиша, далі гучний пост; нова подія за годину - не пишемо
+  assert.equal(run({ on: 1, v: 209, x: [[tt(14), 0, 208]] }, {}, tt(14, 0) + 50).posts.length, 0)
+  mem = {}; r = run({ on: 1, v: 205, x: [[tt(14), 0, 204]] }, mem, tt(14, 2))
+  assert.deepEqual(r.posts.map((p) => p.text), ["🔻 Низька напруга: зараз 205 В, мінімум 204 В, поза нормою. Краще вимкнути чутливу техніку (за датчиком)"])
+  mem.msgs[r.posts[0].key] = { ids: {} }
+  r = run({ on: 1, v: 230, x: [[tt(14), tt(14, 20), 195], [tt(14, 40), 0, 201]] }, mem, tt(14, 50))
   assert.deepEqual(r.posts.map((p) => p.key), [`x:${tt(14)}`])
   // вимкнули на годину раніше графіка (10:30): питання власнику, далі пост «раніше графіка»; світло повернулось уже в графіку - той самий пост закрито
   mem = { asked: { [tt(9, 30)]: { at: tt(9, 31), ans: "ch" } } }
@@ -536,15 +551,9 @@ if (process.argv[2] === "test") {
   r = run({ on: 1, v: 230 }, mem, sun)
   assert.match(r.posts.at(-1).text, /Світла не було: 1 раз, разом 30 хв[\s\S]*реле відключало квартиру з датчиком: 1 раз[\s\S]*максимум 258 В/)
   assert.equal(run({ on: 1, v: 230 }, mem, sun + 600).posts.length, 0)
-  // ZUBR по низькій: просадка 186 В перед зникненням (fw6) або епізод низької, що обірвався разом зі світлом
-  r = run({ on: 1, v: 228, p: [[tt(14), tt(14, 3), 186]] }, {}, tt(14, 5))
-  assert.deepEqual(r.posts.map((p) => p.text), ["🔻 О 14:00 просадка напруги в мережі до 186 В. Реле захисту в квартирі з датчиком відключало живлення на 3 хв, бо мережа скакала. Без реле напруги техніка в цей час під ударом (за датчиком)"])
-  r = run({ on: 1, v: 228, p: [[tt(14), tt(14, 2) + 5, 231]], x: [[tt(13, 50), tt(14), 199]] }, {}, tt(14, 5))
-  assert.match(r.posts[0].text, /^🔻 О 14:00 просадка напруги в мережі\. Реле захисту в квартирі з датчиком відключало живлення на 2 хв/)
-  // захист тримає довго: перші 5 хв мовчимо, далі пост «світла немає вже»; питання власнику не шлемо
-  assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 186]] }, {}, tt(14, 3)).owner.length, 0)
+  // ZUBR по низькій, реле тримає 7 хв: пост «просадка до 186 В»
   r = run({ on: 0, v: 0, p: [[tt(14), 0, 186]] }, {}, tt(14, 7))
-  assert.match(r.posts[0].text, /просадка напруги в мережі до 186 В\. Реле захисту в квартирі з датчиком тримає живлення відключеним уже 7 хв/); assert.equal(r.owner.length, 0)
+  assert.match(r.posts[0].text, /просадка напруги в мережі до 186 В\. Реле захисту/)
   assert.equal(sensorLine({ t: tt(14, 1), on: 0, v: 0, p: [[tt(14), 0, 186]] }, {}, tt(14, 2)), "🛡 Напруга в мережі поза нормою (186 В): реле в квартирі з датчиком відключило її о 14:00")
   // пауза: нічого не пишемо і не дописуємо потім; датчик мовчить - власнику один раз
   mem = { pause: { since: tt(9) } }
