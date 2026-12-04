@@ -210,6 +210,21 @@ async function sendCard(chatId, sub, photo, caption, loud) {
   return true
 }
 
+// що змінилось у вимкненнях від зараз і далі (хвилини від початку сьогоднішньої доби, завтра = 1440+); минуле не рахуємо
+export function schedDiff(prev, cur, nowMin, until = Math.max(1440, nowMin + 360)) {
+  const offs = (sl) => intervals(sl).filter((w) => w.kind === "off" && w.end > nowMin && w.start < until).map((w) => ({ ...w, from: Math.max(w.start, nowMin) }))
+  const span = (w) => `${w.start >= 1440 ? "завтра " : ""}${hm(w.start % 1440)}–${w.end % 1440 ? hm(w.end % 1440) : "24:00"}`
+  const a = offs(prev), b = offs(cur), out = []
+  const hit = (x, y) => x.from < y.end && y.from < x.end
+  for (const w of b) {
+    if (a.some((o) => o.from === w.from && o.end === w.end)) continue
+    const o = a.find((o) => hit(o, w))
+    out.push([w.from, o ? `вимкнення ${span(w)} (було ${span(o)})` : `нове вимкнення ${span(w)}`])
+  }
+  for (const o of a) if (!b.some((w) => hit(o, w))) out.push([o.from, `вимкнення ${span(o)} скасували`])
+  return out.sort((x, y) => x[0] - y[0]).map((x) => x[1])
+}
+
 // нагадування для 96 слотів (сьогодні + завтра): at = хвилина, коли слати; t = момент переходу
 export function reminders(all, nowMin, t0) {
   const out = []
@@ -315,12 +330,18 @@ async function publish(page, state, res, f, joined) {
       // новий графік (зі звуком) або нова доба (тихо) -> нова картка всім
       const [p0, pToday, pTom, pAlert, pGroup = "6.2"] = state.sig ? JSON.parse(state.sig) : []
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+      // зміни лише попереду: правка вже минулих годин людей не будить, картка оновлюється тихо
+      const both = pTom && tomorrow
+      const ch = p0 === t0 && pToday ? schedDiff([...pToday, ...(both ? pTom : [])], [...today, ...(both ? tomorrow : [])], nowMin) : []
       state.head = pGroup !== GROUP ? `🔁 <b>Уточнили чергу: наш будинок живе за чергою ${GROUP}</b>\n\n`
         : p0 !== t0 ? ""
         : alert && alert !== pAlert && startsAhead(h.start_date) ? "⚠️ <b>Увага, відключення!</b>\n\n"
-        : !same(pToday, today) ? "🔄 <b>Графік на сьогодні змінився!</b>\n\n"
+        : ch.length ? "🔄 <b>ДТЕК змінив графік</b>\n\n"
         : !pTom && tomorrow ? "📅 <b>З'явився графік на завтра</b>\n\n"
         : !same(pTom, tomorrow) ? "🔄 <b>Графік на завтра змінився</b>\n\n" : ""
+      // гучний пост: що саме змінилось, до 3 рядків
+      state.loud = /Увага|Уточнили/.test(state.head) ? state.head.trim()
+        : ch.length ? `🔄 <b>ДТЕК змінив графік:</b>\n${ch.slice(0, 3).map((x) => `• ${x}`).join("\n")}${ch.length > 3 ? `\n• і ще ${ch.length - 3}, повний графік у закріпі` : ""}` : ""
       state.sig = sig; state.headAt = Date.now() / 1000
     }
     // шапка «графік змінився» в закріпі - лише годину, далі вона вже не новина
@@ -339,9 +360,11 @@ async function publish(page, state, res, f, joined) {
         if (m?.message_id || m?.same) photo.id ||= m.photo?.at(-1)?.file_id
         else ok = await sendCard(id, sub, photo, caption, false)
         // звук лише коли змінилось найближче: сьогодні, попередження ДТЕК, черга; завтра - тихо, тільки картка
-        if (ok && newCard && /Увага|на сьогодні|Уточнили/.test(state.head)) {
-          if (sub.alertId) await tg("deleteMessage", { chat_id: id, message_id: sub.alertId })
-          const a = await tg("sendMessage", { chat_id: id, text: `${state.head.trim()}\nАктуальний графік у закріпі 👆`, parse_mode: "HTML" })
+        if (ok && newCard && state.loud) {
+          // у каналі один пост про графік: нове оповіщення прибирає старе і нагадування, яке вже могло застаріти
+          for (const k of ["alertId", "remindId"]) if (sub[k]) await tg("deleteMessage", { chat_id: id, message_id: sub[k] }).catch(() => {})
+          delete sub.remindId; delete sub.remindAt; delete sub.remindKey; delete sub.remindFixed
+          const a = await tg("sendMessage", { chat_id: id, text: `${state.loud}\nАктуальний графік у закріпі 👆`, parse_mode: "HTML" })
           if (a?.message_id) { sub.alertId = a.message_id; sub.alertAt = Date.now() / 1000 }
         }
       }
@@ -466,13 +489,18 @@ async function remind(state) {
     if (isFinite(wait) && !DRY_RUN) await new Promise((ok) => setTimeout(ok, (wait * 60 - new Date().getSeconds()) * 1000))
     const mNow = DRY_RUN ? nowMin : Math.max(nowMin, new Date().getHours() * 60 + new Date().getMinutes() + shift)
     const r = due.filter((r) => r.at <= mNow).at(-1) // запізнились - шлемо тільки найсвіжіше
-    if (r) {
+    // світло вже дали раніше графіка (датчик бачить, пост «дали раніше» вже є) - «через 10 хв мають увімкнути» не шлемо
+    // вимкнення не ховаємо: «світла немає» на датчику може бути лише наша квартира
+    const seen = r && !r.off && LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on
+    if (seen) state.sent = [...state.sent, ...due.filter((d) => d.at <= mNow).map((d) => d.id)].slice(-30)
+    if (r && !seen) {
       const left = r.t - mNow
       const text = r.off ? `⏰ Через ${left} хв, о ${hm(r.t % 1440)}, вимкнення світла до ${hm(r.end % 1440)} (${dur(r.end - r.t)}). Заряджайте телефони 🔋`
         : `💡 Через ${left} хв, о ${hm(r.t % 1440)}, за графіком мають увімкнути світло`
       for (const [cid, sub] of Object.entries(state.subs)) {
         try {
-          if (sub.remindId) await tg("deleteMessage", { chat_id: cid, message_id: sub.remindId })
+          for (const k of ["remindId", "alertId"]) if (sub[k]) await tg("deleteMessage", { chat_id: cid, message_id: sub[k] }).catch(() => {})
+          delete sub.alertId; delete sub.alertAt
           const m = await tg("sendMessage", { chat_id: cid, text, disable_notification: r.silent })
           if (m.gone) delete state.subs[cid]; else { sub.remindId = m.message_id; sub.remindAt = t0 + r.t * 60; sub.remindKey = { id: r.id, t: r.t, off: r.off }; delete sub.remindFixed }
         } catch (e) { console.log(`нагадування ${cid.slice(-4)}:`, e.message) }
@@ -492,6 +520,15 @@ if (process.argv[2] === "test") {
   { const day = (from) => Array.from({ length: 48 }, (_, i) => i >= from * 2 && i < 40 ? "off" : "on")
     const old = reminders(day(13), 770, 0).find((x) => x.off), now = reminders(day(14), 771, 0)
     assert.ok(old && !now.some((x) => x.id === old.id)); assert.equal(now.find((x) => x.off).t, 840) }
+  // зміни графіка: перенос, нове, скасоване, правка минулого - тиша
+  { const day = (...w) => Array.from({ length: 48 }, (_, i) => w.some(([a, b]) => i >= a * 2 && i < b * 2) ? "off" : "on")
+    assert.deepEqual(schedDiff(day([13, 20]), day([14, 20]), 600), ["вимкнення 14:00–20:00 (було 13:00–20:00)"])
+    assert.deepEqual(schedDiff(day([13, 20]), day([13, 20], [22, 24]), 600), ["нове вимкнення 22:00–24:00"])
+    assert.deepEqual(schedDiff(day([13, 20]), day(), 600), ["вимкнення 13:00–20:00 скасували"])
+    assert.deepEqual(schedDiff(day([4, 8], [13, 20]), day([5, 9], [13, 20]), 720), [])
+    assert.deepEqual(schedDiff(day([10, 14]), day([10, 15]), 720), ["вимкнення 10:00–15:00 (було 10:00–14:00)"])
+    assert.deepEqual(schedDiff(day([4, 14]), day([5, 14]), 720), []) // почало поточного відключення змінили заднім числом
+    assert.deepEqual(schedDiff([...day(), ...day([1, 3])], [...day(), ...day([2, 3])], 1380), ["вимкнення завтра 02:00–03:00 (було завтра 01:00–03:00)"]) }
   const rs = reminders(all, 600, 0)
   assert.deepEqual(rs.map((r) => [r.at, r.t, r.end, r.off, r.silent]), [[620, 630, 720, true, false], [710, 720, 720, false, true], [1010, 1020, 1050, true, false], [1040, 1050, 1050, false, true]])
   const at = new Date(2026, 10, 20, 16, 8).getTime()
