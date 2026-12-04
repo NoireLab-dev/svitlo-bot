@@ -321,9 +321,10 @@ async function publish(page, state, res, f, joined) {
         : !same(pToday, today) ? "🔄 <b>Графік на сьогодні змінився!</b>\n\n"
         : !pTom && tomorrow ? "📅 <b>З'явився графік на завтра</b>\n\n"
         : !same(pTom, tomorrow) ? "🔄 <b>Графік на завтра змінився</b>\n\n" : ""
-      state.sig = sig
+      state.sig = sig; state.headAt = Date.now() / 1000
     }
-    const caption = state.head + body
+    // шапка «графік змінився» в закріпі - лише годину, далі вона вже не новина
+    const caption = (Date.now() / 1000 - (state.headAt ?? 0) < 3600 ? state.head : "") + body
 
     for (const [id, sub] of Object.entries(state.subs)) {
       let ok = true
@@ -432,7 +433,19 @@ async function remind(state) {
     // момент з нагадування минув (світло дали / вимкнули) - прибираємо його з каналу, пост і так оновлений
     for (const [cid, sub] of Object.entries(state.subs)) if (sub.remindId && sub.remindAt && Date.now() / 1000 > sub.remindAt + 60) {
       await tg("deleteMessage", { chat_id: cid, message_id: sub.remindId }).catch(() => {})
-      delete sub.remindId; delete sub.remindAt
+      delete sub.remindId; delete sub.remindAt; delete sub.remindKey; delete sub.remindFixed
+    }
+
+    // ДТЕК змінив графік після нагадування (12:50 «о 13:00», а о 12:48 вже перенесли на 14:00): виправляємо нагадування
+    const live = reminders([...(c.today || []), ...(c.tomorrow || [])], nowMin, t0)
+    for (const [cid, sub] of Object.entries(state.subs)) {
+      const k = sub.remindKey
+      if (!sub.remindId || !k || sub.remindFixed || live.some((x) => x.id === k.id)) continue
+      const nx = live.find((x) => x.off === k.off)
+      const text = k.off ? `🔄 ДТЕК змінив графік: вимкнення о ${hm(k.t % 1440)} не буде${nx ? `, наступне вимкнення о ${hm(nx.t % 1440)}` : ""}. Актуальний графік у закріпі 👆`
+        : `🔄 ДТЕК змінив графік: світло о ${hm(k.t % 1440)} не дадуть${nx ? `, за новим графіком о ${hm(nx.t % 1440)}` : ""}. Актуальний графік у закріпі 👆`
+      await tg("editMessageText", { chat_id: cid, message_id: sub.remindId, text }).catch((e) => console.log("нагадування:", e.message))
+      sub.remindFixed = true; sub.remindAt = Math.floor(Date.now() / 1000) + 3600 - 60 // прибрати за годину
     }
 
     for (const [cid, sub] of Object.entries(state.subs)) if (sub.alertId && Date.now() / 1000 > (sub.alertAt ?? 0) + 3600) {
@@ -456,7 +469,7 @@ async function remind(state) {
         try {
           if (sub.remindId) await tg("deleteMessage", { chat_id: cid, message_id: sub.remindId })
           const m = await tg("sendMessage", { chat_id: cid, text, disable_notification: r.silent })
-          if (m.gone) delete state.subs[cid]; else { sub.remindId = m.message_id; sub.remindAt = t0 + r.t * 60 }
+          if (m.gone) delete state.subs[cid]; else { sub.remindId = m.message_id; sub.remindAt = t0 + r.t * 60; sub.remindKey = { id: r.id, t: r.t, off: r.off }; delete sub.remindFixed }
         } catch (e) { console.log(`нагадування ${cid.slice(-4)}:`, e.message) }
       }
       state.sent = [...state.sent, ...due.filter((d) => d.at <= mNow).map((d) => d.id)].slice(-30)
@@ -470,6 +483,10 @@ if (process.argv[2] === "test") {
   assert.equal(nowLine(s, null, 640), "⚫️ <b>Зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 100), "💡 <b>Зараз світло є</b> · вимкнення о 10:30")
   const all = [...s, ...Array(48).fill("on")]
+  // 04.12: о 12:50 нагадали «о 13:00», ДТЕК переніс на 14:00 - старе нагадування має зникнути зі списку живих, нове - о 14:00
+  { const day = (from) => Array.from({ length: 48 }, (_, i) => i >= from * 2 && i < 40 ? "off" : "on")
+    const old = reminders(day(13), 770, 0).find((x) => x.off), now = reminders(day(14), 771, 0)
+    assert.ok(old && !now.some((x) => x.id === old.id)); assert.equal(now.find((x) => x.off).t, 840) }
   const rs = reminders(all, 600, 0)
   assert.deepEqual(rs.map((r) => [r.at, r.t, r.end, r.off, r.silent]), [[620, 630, 720, true, false], [710, 720, 720, false, true], [1010, 1020, 1050, true, false], [1040, 1050, 1050, false, true]])
   const at = new Date(2026, 10, 20, 16, 8).getTime()
