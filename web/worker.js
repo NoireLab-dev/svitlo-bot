@@ -64,6 +64,10 @@ export default {
       const row = await env.DB.prepare("SELECT j FROM c WHERE id = 1").first()
       return row ? JSON.parse(row.j) : await history(env)
     })
+    if (pathname === "/api/grafik") return cached(req, ctx, 120, async () => {
+      const r = await fetch("https://raw.githubusercontent.com/NoireLab-dev/svitlo-bot/main/grafik.json", { headers: { "user-agent": "svitlo-web" } })
+      return r.ok ? r.json() : null
+    })
     if (pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" } })
     return new Response("Not found", { status: 404 })
   },

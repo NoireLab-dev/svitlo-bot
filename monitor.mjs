@@ -353,6 +353,9 @@ async function publish(page, state, res, f, joined) {
     }
     if (state.cache && state.cache.t0 !== t0) state.prevCache = state.cache // датчику для подій біля півночі
     state.cache = { t0, today, tomorrow } // для нагадувань, якщо ДТЕК ляже
+    // графік для сайту (репо публічне, графік ДТЕК і так публічний): вчора, сьогодні, завтра по 48 півгодин
+    const yest = state.prevCache?.t0 === t0 - 86400 ? state.prevCache.today : null
+    fs.writeFileSync("grafik.json", JSON.stringify({ t0, days: [yest, today, tomorrow], upd: f.update, alert: h.sub_type ? `${h.sub_type}${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : "" }))
     console.log(body)
 }
 

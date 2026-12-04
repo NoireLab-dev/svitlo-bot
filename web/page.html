@@ -48,6 +48,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
     <div id="chart"><svg viewBox="0 0 340 170"></svg></div>
     <div class="stats" id="stats"></div>
   </section>
+  <section class="card" id="gr" hidden></section>
   <section class="card"><h2>Події</h2><ul id="ev"><li class="empty">Поки нічого</li></ul></section>
   <footer>Дані з датчика в квартирі будинку. Норма за законом 207–253 В.<br>Оновлюється сама кожні 15 с</footer>
 </main>
@@ -63,7 +64,40 @@ const day = (t) => { const k = (x) => new Date(x * 1000).toLocaleDateString("uk-
 const dur = (s) => { const m = Math.round(s / 60); return s < 60 ? `${Math.round(s)} с` : m < 60 ? `${m} хв` : `${Math.floor(m / 60)} год${m % 60 ? ` ${m % 60} хв` : ""}` }
 const ago = (s) => s < 60 ? "щойно" : `${dur(s)} тому`
 const kind = (v) => v > HI ? ["hi", "Висока"] : v < LO ? ["lo", "Низька"] : ["ok", "Норма"]
-let S, H, mode = "day"
+let S, H, G, mode = "day"
+// графік ДТЕК від бота: G.days = [вчора, сьогодні, завтра] по 48 півгодин "on" | "off" | "maybe", G.t0 - північ сьогодні
+const slotAt = (t) => { const i = Math.floor((t - G?.t0) / 1800) + 48; return G?.days[Math.floor(i / 48)]?.[i % 48] ?? null }
+// відключення за графіком: [початок, кінець, "off" | "maybe"], суміжні дні зшиті
+function offs() {
+  const out = []
+  G?.days.forEach((d, k) => d?.forEach((v, i) => {
+    if (v === "on") return
+    const s = G.t0 + (k - 1) * 86400 + i * 1800, last = out.at(-1)
+    if (last && last[1] === s && last[2] === v) last[1] += 1800; else out.push([s, s + 1800, v])
+  }))
+  return out
+}
+const hhmm = (t) => tm(t).replace(/^24/, "00")
+function grafLine() {
+  if (!G) return ""
+  const now = Date.now() / 1000, cur = offs().find(([s, e]) => s <= now && now < e), next = offs().find(([s]) => s > now)
+  if (cur) return S?.on ? `За графіком ДТЕК зараз ${cur[2] === "maybe" ? "можливе " : ""}відключення до ${hhmm(cur[1])}, але світло є.` : `За графіком ДТЕК ${cur[2] === "maybe" ? "можливе відключення" : "світла немає"} до ${hhmm(cur[1])}.`
+  return next ? `Наступне відключення за графіком: ${day(next[0])} о ${hhmm(next[0])}–${hhmm(next[1])}${next[2] === "maybe" ? " (можливе)" : ""}.` : slotAt(now) ? "Відключень за графіком найближчим часом немає." : ""
+}
+function offNote() {
+  const now = Date.now() / 1000, cur = offs().find(([s, e]) => s <= now && now < e)
+  return cur ? grafLine() : slotAt(now) ? "За графіком ДТЕК світло зараз мало бути: це відключення поза графіком." : ""
+}
+function drawGr() {
+  if (!G) return
+  const el = $("gr"), now = Date.now() / 1000, list = offs()
+  const row = (k, name) => {
+    const a = G.t0 + (k - 1) * 86400, d = G.days[k], its = list.filter(([s]) => s >= a && s < a + 86400)
+    return `<li><time>${name}</time><span>${!d ? "графіка ще немає" : its.length ? its.map(([s, e, v]) => `<span class="chip ${v === "off" ? "na" : "lo"}" style="margin:0 4px 4px 0${e <= now ? ";opacity:.5" : ""}">${hhmm(s)}–${hhmm(e)}${v === "maybe" ? " можливо" : ""}</span>`).join("") : "без відключень"}</span></li>`
+  }
+  el.hidden = false
+  el.innerHTML = `<h2>Графік ДТЕК · черга 6.2</h2>${G.alert ? `<div class="sub" style="margin:0 0 8px;color:var(--hi)">⚠️ ДТЕК: ${G.alert}</div>` : ""}<ul>${row(1, "Сьогодні")}${row(2, "Завтра")}</ul><div class="sub">ДТЕК оновив ${G.upd || "—"}</div>`
+}
 
 function drawNow() {
   if (!S) return
@@ -73,7 +107,7 @@ function drawNow() {
     const o = (S.p || []).find((p) => !p[1]), low = o && o[2] < W_HI && lowTrip(S.x, o[0]), trip = o && (o[2] >= W_HI || low)
     el.innerHTML = trip
       ? `<div class="state">${low ? "🔻 Просадка напруги в мережі" : "⚡️ Стрибок напруги в мережі"} <span class="chip ${low ? "lo" : "hi"}">${low ? "Низька" : "Висока"}</span></div><div class="big">${low || o[2]}<small>В</small></div><div class="sub">З ${tm(o[0])} реле захисту в квартирі з датчиком відключило її від мережі, тому точної напруги зараз не видно. У будинку світло, найімовірніше, є, але без реле напруги краще вимкнути чутливу техніку.</div>`
-      : `<div class="state">⚫️ Світла немає</div><div class="big" style="font-size:40px">${o ? `з ${tm(o[0])}` : "зараз"}</div><div class="sub">${o ? `Вже ${dur(Date.now() / 1000 - o[0])}. ` : ""}Поки світла немає, напругу в мережі не видно.</div>`
+      : `<div class="state">⚫️ Світла немає</div><div class="big" style="font-size:40px">${o ? `з ${tm(o[0])}` : "зараз"}</div><div class="sub">${o ? `Вже ${dur(Date.now() / 1000 - o[0])}. ` : ""}${offNote()} Поки світла немає, напругу в мережі не видно.</div>`
     return
   }
   const [c, word] = kind(S.v), pos = (v) => Math.min(100, Math.max(0, (v - Y0) / (Y1 - Y0) * 100))
@@ -81,7 +115,7 @@ function drawNow() {
     <div class="big">${S.v}<small>В</small></div>
     <div class="gauge" role="img" aria-label="Напруга ${S.v} В, норма 207–253 В"><div class="band" style="left:${pos(LO)}%;right:${100 - pos(HI)}%"></div><div class="dot" style="left:${pos(S.v)}%"></div></div>
     <div class="scale">${[Y0, LO, 230, HI, Y1].map((v) => `<span style="left:${pos(v)}%">${v}</span>`).join("")}</div>
-    <div class="sub">Оновлено ${ago(age)}</div>`
+    <div class="sub">Оновлено ${ago(age)}. ${grafLine()}</div>`
 }
 
 function drawChart() {
@@ -93,6 +127,8 @@ function drawChart() {
   const rows = mode === "day" ? [...H.day.map(([t, v, o]) => [t, v, v, o]), ...live] : H.week, step = mode === "day" ? 60 : 600
   let g = `<rect x="${x0}" y="${Y(HI)}" width="${W - x0}" height="${Y(LO) - Y(HI)}" fill="var(--band)"/>`
   for (const v of [190, 207, 230, 253, 270]) g += `<line x1="${x0}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="${v === 230 ? 0 : 1}"/><text x="${x0 - 4}" y="${Y(v) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${v}</text>`
+  // відключення за графіком ДТЕК: тінь на добовому графіку
+  if (mode === "day") for (const [s, e, v] of offs()) if (e > t0 && s < now) g += `<rect x="${X(Math.max(s, t0))}" y="${top}" width="${X(Math.min(e, now)) - X(Math.max(s, t0))}" height="${Hh - top}" fill="var(--off)" opacity="${v === "off" ? .18 : .09}"><title>За графіком ${hhmm(s)}–${hhmm(e)}</title></rect>`
   // світла не було: сірі смуги внизу
   for (const [t, , , o] of rows) if (!o) g += `<rect x="${X(t)}" y="${Hh - 4}" width="${Math.max(1, step / span * (W - x0))}" height="6" fill="var(--off)"/>`
   // лінія (тиждень - коридор мін/макс), розрив там, де світла не було або немає даних
@@ -126,7 +162,8 @@ function drawEv() {
     const d = (e || Date.now() / 1000) - s, low = k === "p" && pk < W_HI && lowTrip(xs, s)
     if (low) items.push([s, `🔻 Просадка напруги до ${low} В, реле відключало датчик${e ? ` на ${dur(d)}` : ""}`])
     else if (k === "p" && (pk >= W_HI || (pk >= Z_HI - 15 && e && d < 600 && d >= Z_BACK - 20))) items.push([s, `⚡️ Стрибок напруги${pk >= W_HI ? ` до ${pk} В` : ""}, реле відключало датчик${e ? ` на ${dur(d)}` : ""}`])
-    else if (k === "p" && (d >= 120 || !e)) items.push([s, e ? `⚫️ Світла не було до ${tm(e)}, ${dur(d)}` : `⚫️ Світла немає, вже ${dur(d)}`])
+    else if (k === "p" && (d >= 120 || !e)) { const g = slotAt(s), pl = g === null ? "" : g !== "on" || slotAt(s + 900) !== "on" ? " · за графіком" : " · поза графіком"
+      items.push([s, (e ? `⚫️ Світла не було до ${tm(e)}, ${dur(d)}` : `⚫️ Світла немає, вже ${dur(d)}`) + pl]) }
     else if (k === "x" && d >= (pk > HI ? 60 : 300)) items.push([s, `${pk > HI ? "📈 Висока" : "🔻 Низька"} напруга ${pk} В, трималась ${dur(d)}`])
   }
   $("ev").innerHTML = items.length ? items.slice(0, 15).map(([s, t]) => `<li><time>${day(s)}<br>${tm(s)}</time><span>${t}</span></li>`).join("") : `<li class="empty">За тиждень нічого не сталось</li>`
@@ -135,11 +172,13 @@ function drawEv() {
 async function load(url) { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json() }
 async function refreshNow() { try { S = await load("/api/now"); drawNow(); drawChart() } catch { if (!S) $("now").innerHTML = `<div class="state">Не вдалося отримати дані</div><div class="sub">Спробую ще раз за 10 с</div>` } }
 async function refreshHist() { try { H = await load("/api/hist"); drawChart(); drawEv() } catch {} }
+async function refreshGr() { try { G = await load("/api/grafik"); drawGr(); drawNow(); drawChart(); drawEv() } catch {} }
 for (const [b, m] of [["bDay", "day"], ["bWeek", "week"]]) $(b).onclick = () => { mode = m; $("bDay").setAttribute("aria-pressed", m === "day"); $("bWeek").setAttribute("aria-pressed", m === "week"); drawChart() }
-refreshNow(); refreshHist()
+refreshNow(); refreshHist(); refreshGr()
+setInterval(() => { if (!document.hidden) refreshGr() }, 300000)
 setInterval(() => { if (!document.hidden) refreshNow() }, 10000)
 setInterval(() => { if (!document.hidden) refreshHist() }, 300000)
-setInterval(drawNow, 5000)
+setInterval(() => { drawNow(); drawGr() }, 5000)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshNow(); refreshHist() } })
 </script>
 </body>
