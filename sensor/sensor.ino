@@ -22,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 11 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 12 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -107,11 +107,11 @@ void sample() {
   } else if (!live) onCnt = 0;
   if (!on || !live) return;
 
-  // напруга поза нормою: початок після 3 с поспіль (висока - одразу будимо бота), кінець після 60 с у нормі
+  // напруга поза нормою: початок після 3 с поспіль (одразу будимо бота: до реле лічені секунди), кінець після 60 с у нормі
   bool bad = r > HI || r < LO;
   if (bad) {
     goodCnt = 0; lastOut = up();
-    if (!inX && ++badCnt >= 3) { inX = true; x60 = false; dirty = true; if (r > HI) kick = true; push(xs, nX, {up() - 2, 0, (uint16_t)lroundf(r)}); }
+    if (!inX && ++badCnt >= 3) { inX = true; x60 = false; dirty = kick = true; push(xs, nX, {up() - 2, 0, (uint16_t)lroundf(r)}); }
     if (inX) {
       Ep& x = xs[nX - 1];
       if (x.pk > HI ? r > x.pk : r < x.pk) x.pk = lroundf(r);
