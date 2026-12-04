@@ -415,6 +415,8 @@ async function sensor(state) {
     if (k.startsWith("t:") && mem.done[k] && !msg.delAt) msg.delAt = now
     // відхилення від графіка (раніше/пізніше/поза графіком) - новина на кілька годин; історія лишається на сайті. Тижневий підсумок не чіпаємо
     if (/^(o|eon|lo|lon):/.test(k) && mem.done[k] && !msg.delAt && Object.keys(msg.ids).length) msg.delAt = now + 3 * 3600
+    // подія так і не закрилась (плата тримає лише 5 останніх, кінця вже не побачимо): за добу «досі немає» - неправда, прибираємо
+    if (!mem.done[k] && Object.keys(msg.ids).length && now - Number(k.split(":")[1]) > 86400) msg.delAt ??= now
     if (!msg.delAt || msg.delAt > now) continue
     for (const [cid, id] of Object.entries(msg.ids)) await tg("deleteMessage", { chat_id: cid, message_id: id }).catch((e) => console.log("видалити:", e.message))
     msg.ids = {}; delete msg.delAt
