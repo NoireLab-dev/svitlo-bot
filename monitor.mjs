@@ -16,7 +16,10 @@ const HOUSE = process.env.HOUSE || "10"
 const OWNER = process.env.OWNER_CHAT_ID
 const STATE_FILE = "state.bin"
 // знімок датчика з прошивки (змінна репозиторію SENSOR); у публічні логи не друкуємо
-const SENSOR = (() => { try { return JSON.parse(process.env.SENSOR || "null") } catch { return null } })()
+const RAW = (() => { try { return JSON.parse(process.env.SENSOR || "null") } catch { return null } })()
+// сайт склеює відключення через перезапуск плати (вимкнули інвертор) - беремо звідти; сайт ліг або старіший - сирий знімок
+const SENSOR = await fetch("https://svitlo-fortuna.pages.dev/api/now", { signal: AbortSignal.timeout(10000) }).then((r) => r.ok ? r.json() : null).catch(() => null)
+  .then((s) => (s?.t >= (RAW?.t ?? 0) - 60 ? s : RAW))
 // SENSOR_LIVE=1 - пости датчика в канал і рядок у закріпі; інакше тестовий режим: усе лише власнику з позначкою 🧪
 const LIVE = process.env.SENSOR_LIVE === "1"
 // кнопка під карткою: сторінка з живою напругою (web/, Cloudflare Worker); є і в тестовому режимі датчика

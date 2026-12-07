@@ -22,8 +22,21 @@ async function cached(req, ctx, sec, make) {
   return res
 }
 
-// знімок для сторінки: лише те, що треба показати
-const view = (S) => ({ t: S.t, on: S.on, v: Math.round(S.v), p: (S.p || []).slice(-5), x: (S.x || []).slice(-5) })
+// знімок для сторінки і бота: лише те, що треба показати
+const view = (S) => ({ t: S.t, up: S.up, on: S.on, v: Math.round(S.v), p: (S.p || []).slice(-5), x: (S.x || []).slice(-5) })
+
+// плата перезапустилась без світла (вимкнули інвертор, 07.12 20:33): відлік відключення почався б з нуля.
+// пам'ятаємо початок відкритого відключення (c id 2) і після перезапуску продовжуємо те саме
+// shortcut: якщо світло дали й знову вимкнули, поки плата була без живлення, склеїмо два відключення в одне - рідко
+async function stitch(env, S) {
+  const o = (S.p || []).find(([, e]) => !e), boot = S.t - (S.up ?? 0)
+  const row = await env.DB.prepare("SELECT j FROM c WHERE id = 2").first()
+  const since = row ? Number(row.j) : 0
+  const cont = !!(o && !S.on && o[0] - boot < 60 && since && since < o[0])
+  const want = S.on || !o ? 0 : cont ? since : o[0]
+  if (want !== since) await env.DB.prepare("INSERT OR REPLACE INTO c VALUES (2, ?)").bind(String(want)).run()
+  return cont ? { ...S, up: S.t - since + 60, p: S.p.map((x) => (x === o ? [since, 0, x[2]] : x)) } : S
+}
 
 async function history(env) {
   const now = Math.floor(Date.now() / 1000)
@@ -36,7 +49,7 @@ async function history(env) {
 }
 
 async function tick(env) {
-  const S = await sensor(env), now = Math.floor(Date.now() / 1000), m = now - (now % 60)
+  const S = await stitch(env, await sensor(env)), now = Math.floor(Date.now() / 1000), m = now - (now % 60)
   const q = []
   if (now - S.t < 300) {
     q.push(env.DB.prepare("INSERT OR REPLACE INTO s1 VALUES (?, ?, ?)").bind(m, Math.round(S.v), S.on ? 1 : 0))
@@ -59,7 +72,7 @@ async function tick(env) {
 export default {
   async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url)
-    if (pathname === "/api/now") return cached(req, ctx, 10, async () => ({ ...view(await sensor(env)), now: Math.floor(Date.now() / 1000) }))
+    if (pathname === "/api/now") return cached(req, ctx, 10, async () => ({ ...view(await stitch(env, await sensor(env))), now: Math.floor(Date.now() / 1000) }))
     if (pathname === "/api/hist") return cached(req, ctx, 60, async () => {
       const row = await env.DB.prepare("SELECT j FROM c WHERE id = 1").first()
       return row ? JSON.parse(row.j) : await history(env)
