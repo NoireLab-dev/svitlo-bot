@@ -189,9 +189,10 @@ export function weekly(mem, now) {
     "📊 Тиждень за датчиком",
     `⚫️ Світла не було: ${outs.length ? `${times(outs.length)}, разом ${D(off)}` : "жодного разу"}`,
     `🛡 Небезпечна напруга, реле відключало квартиру з датчиком: ${trips.length ? times(trips.length) : "жодного разу"}`,
-    `📈 Висока напруга (від 254 В): ${hi.length ? times(hi.length) : "не було"}${hi.length ? `, максимум ${Math.max(...hi.map((l) => l[3]))} В` : ""}`,
-    `🔻 Низька напруга (до 206 В): ${lo.length ? times(lo.length) : "не було"}${lo.length ? `, мінімум ${Math.min(...lo.map((l) => l[3]))} В` : ""}`,
-  ]
+    // «не було» не пишемо: датчик після ZUBR, реле відрубує квартиру раніше, ніж датчик побачить пік - нуль тут не правда
+    hi.length && `📈 Висока напруга (від 254 В): ${times(hi.length)}, максимум ${Math.max(...hi.map((l) => l[3]))} В`,
+    lo.length && `🔻 Низька напруга (до 206 В): ${times(lo.length)}, мінімум ${Math.min(...lo.map((l) => l[3]))} В`,
+  ].filter(Boolean)
   return { key: wkKey, text: lines.join("\n"), loud: false, done: true }
 }
 
