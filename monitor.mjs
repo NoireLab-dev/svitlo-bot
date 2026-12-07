@@ -79,13 +79,15 @@ function dayBlock(name, date, slots) {
 }
 
 // стан «зараз» з урахуванням завтрашнього дня
-function nowLine(today, tomorrow, nowMin) {
+// on = датчик свіжий і бачить світло: тоді «зараз світла немає» за графіком - неправда, графік лише прогноз
+function nowLine(today, tomorrow, nowMin, on) {
   const all = [...(today || Array(48).fill("on")), ...(tomorrow || [])]
   const i = Math.floor(nowMin / 30)
   const cur = all[i]
   let j = i
   while (j < all.length && (all[j] === "off") === (cur === "off")) j++
   const at = j >= all.length ? null : hm((j * 30) % 1440) + (j >= 48 ? " завтра" : "")
+  if (cur === "off" && on) return `💡 <b>Зараз світло є</b> · за графіком вимкнення${at ? ` до ${at}` : ""}, поки не вимкнули`
   if (cur === "off") return `⚫️ <b>Зараз світла немає</b>${at ? ` · увімкнення о ${at}` : ""}`
   return `💡 <b>Зараз світло є</b>${at ? ` · вимкнення о ${at}` : " · відключень не заплановано"}`
 }
@@ -312,7 +314,8 @@ async function publish(page, state, res, f, joined) {
       dayBlock("Сьогодні", dToday, today), "",
       dayBlock("Завтра", dTom, tomorrow), "",
       ...(alert ? [alert] : []),
-      nowLine(today, tomorrow, nowMin),
+      // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
+      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
     ].join("\n")
@@ -515,6 +518,7 @@ if (process.argv[2] === "test") {
   assert.deepEqual(intervals(s), [{ start: 630, end: 720, kind: "off" }, { start: 1020, end: 1050, kind: "off" }, { start: 1380, end: 1440, kind: "maybe" }])
   assert.equal(nowLine(s, null, 640), "⚫️ <b>Зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 100), "💡 <b>Зараз світло є</b> · вимкнення о 10:30")
+  assert.equal(nowLine(s, null, 640, true), "💡 <b>Зараз світло є</b> · за графіком вимкнення до 12:00, поки не вимкнули")
   const all = [...s, ...Array(48).fill("on")]
   // 04.12: о 12:50 нагадали «о 13:00», ДТЕК переніс на 14:00 - старе нагадування має зникнути зі списку живих, нове - о 14:00
   { const day = (from) => Array.from({ length: 48 }, (_, i) => i >= from * 2 && i < 40 ? "off" : "on")
