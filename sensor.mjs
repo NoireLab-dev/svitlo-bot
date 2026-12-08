@@ -25,6 +25,13 @@ export const slotFrom = (c, ts) => {
 export const fresh = (S, now) => !!S?.t && now - S.t < 600
 
 // рядок у підпис закріпу
+// світла немає в мережі, а не лише в нашій квартирі: не реле, не пауза, триває 10+ хв (як і пост «поза графіком»)
+export function gridOff(S, mem, now) {
+  if (mem?.pause || !fresh(S, now) || S.on) return false
+  const o = (S.p || []).find(([, e]) => !e)
+  return !!o && now - o[0] >= 600 && o[2] < WARN[1] && !lowTrip(S, o[0])
+}
+
 export function sensorLine(S, mem, now) {
   if (mem?.pause) return "⏸ Датчик у квартирі на паузі"
   if (!fresh(S, now)) return ""

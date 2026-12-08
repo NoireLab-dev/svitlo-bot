@@ -4,7 +4,7 @@
 import { chromium } from "playwright"
 import fs from "node:fs"
 import crypto from "node:crypto"
-import { sensorPlan, sensorLine, slotFrom, prune, fresh, D } from "./sensor.mjs"
+import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, D } from "./sensor.mjs"
 
 const { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, DRY_RUN, STATE_KEY } = process.env
 const CITY = process.env.CITY || "м. Ірпінь"
@@ -83,13 +83,15 @@ function dayBlock(name, date, slots) {
 
 // стан «зараз» з урахуванням завтрашнього дня
 // on = датчик свіжий і бачить світло: тоді «зараз світла немає» за графіком - неправда, графік лише прогноз
-function nowLine(today, tomorrow, nowMin, on) {
+function nowLine(today, tomorrow, nowMin, on, off) {
   const all = [...(today || Array(48).fill("on")), ...(tomorrow || [])]
   const i = Math.floor(nowMin / 30)
   const cur = all[i]
   let j = i
   while (j < all.length && (all[j] === "off") === (cur === "off")) j++
   const at = j >= all.length ? null : hm((j * 30) % 1440) + (j >= 48 ? " завтра" : "")
+  // датчик бачить, що світла вже немає (08.12: стабілізаційне з 23:01, а за графіком з 23:30)
+  if (cur !== "off" && off) return `⚫️ <b>Зараз світла немає</b> (за датчиком)${at ? ` · за графіком вимкнення з ${at}` : ""}`
   if (cur === "off" && on) return `💡 <b>Зараз світло є</b> · за графіком вимкнення${at ? ` до ${at}` : ""}, поки не вимкнули`
   if (cur === "off") return `⚫️ <b>Зараз світла немає</b>${at ? ` · увімкнення о ${at}` : ""}`
   return `💡 <b>Зараз світло є</b>${at ? ` · вимкнення о ${at}` : " · відключень не заплановано"}`
@@ -318,7 +320,7 @@ async function publish(page, state, res, f, joined) {
       dayBlock("Завтра", dTom, tomorrow), "",
       ...(alert ? [alert] : []),
       // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
-      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on),
+      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
     ].join("\n")
@@ -497,7 +499,9 @@ async function remind(state) {
     const r = due.filter((r) => r.at <= mNow).at(-1) // запізнились - шлемо тільки найсвіжіше
     // світло вже дали раніше графіка (датчик бачить, пост «дали раніше» вже є) - «через 10 хв мають увімкнути» не шлемо
     // вимкнення не ховаємо: «світла немає» на датчику може бути лише наша квартира
-    const seen = r && !r.off && LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on
+    // і «через 10 хв вимкнення», коли світла в мережі вже немає
+    const tNow = Date.now() / 1000
+    const seen = r && LIVE && (r.off ? gridOff(SENSOR, state.sensor, tNow) : fresh(SENSOR, tNow) && !state.sensor?.pause && !!SENSOR.on)
     if (seen) state.sent = [...state.sent, ...due.filter((d) => d.at <= mNow).map((d) => d.id)].slice(-30)
     if (r && !seen) {
       const left = r.t - mNow
@@ -521,6 +525,7 @@ if (process.argv[2] === "test") {
   assert.deepEqual(intervals(s), [{ start: 630, end: 720, kind: "off" }, { start: 1020, end: 1050, kind: "off" }, { start: 1380, end: 1440, kind: "maybe" }])
   assert.equal(nowLine(s, null, 640), "⚫️ <b>Зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 100), "💡 <b>Зараз світло є</b> · вимкнення о 10:30")
+  assert.equal(nowLine(s, null, 600, false, true), "⚫️ <b>Зараз світла немає</b> (за датчиком) · за графіком вимкнення з 10:30")
   assert.equal(nowLine(s, null, 640, true), "💡 <b>Зараз світло є</b> · за графіком вимкнення до 12:00, поки не вимкнули")
   const all = [...s, ...Array(48).fill("on")]
   // 04.12: о 12:50 нагадали «о 13:00», ДТЕК переніс на 14:00 - старе нагадування має зникнути зі списку живих, нове - о 14:00
@@ -543,7 +548,12 @@ if (process.argv[2] === "test") {
   assert.equal(startsAhead("18:00 20.11.2026", at), true)
   assert.equal(startsAhead(undefined, at), true)
   // датчик: s = вимкнення 10:30-12:00 і 17:00-17:30
-  const { sensorPlan, sensorLine } = await import("./sensor.mjs")
+  const { sensorPlan, sensorLine, gridOff: go } = await import("./sensor.mjs")
+  { const S = (p, x = []) => ({ t: 5000, on: 0, v: 0, p, x })
+    assert.equal(go(S([[4000, 0, 192]]), {}, 5000), true) // 17 хв без світла, провал 192 В без епізоду - мережа
+    assert.equal(go(S([[4800, 0, 0]]), {}, 5000), false) // лише 3 хв - ще не віримо
+    assert.equal(go(S([[4000, 0, 253]]), {}, 5000), false) // реле на стрибку
+    assert.equal(go(S([[4000, 0, 0]]), { pause: {} }, 5000), false) }
   const t0 = new Date(2026, 10, 20).getTime() / 1000, tt = (h, m = 0) => t0 + h * 3600 + m * 60
   const slot = (ts) => slotFrom({ t0, today: s }, ts)
   const run = (S, mem, now) => sensorPlan({ up: 86400, ...S, t: now }, slot, mem, now)
