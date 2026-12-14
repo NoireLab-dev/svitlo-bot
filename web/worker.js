@@ -28,14 +28,28 @@ const view = (S) => ({ t: S.t, up: S.up, on: S.on, v: Math.round(S.v), p: (S.p |
 // плата перезапустилась без світла (вимкнули інвертор, 07.12 20:33): відлік відключення почався б з нуля.
 // пам'ятаємо початок відкритого відключення (c id 2) і після перезапуску продовжуємо те саме
 // shortcut: якщо світло дали й знову вимкнули, поки плата була без живлення, склеїмо два відключення в одне - рідко
+// плата живиться від інвертора: при перезапуску вона забуває відкрите відключення (сіла батарея, вимкнули інвертор).
+// Відключення, відкрите на момент, коли плата замовкла, тягнемо в нову сесію: досі темно - те саме відключення,
+// світло є - воно скінчилось на старті плати (плата вмикається разом зі світлом). c id=2: {b: старт сесії, s: відкрите, c: перенесене}
+// shortcut: якщо за час мовчання світло дали і знову вимкнули, два відключення злипнуться в одне; рідко, не чіпаємо
 async function stitch(env, S) {
-  const o = (S.p || []).find(([, e]) => !e), boot = S.t - (S.up ?? 0)
+  const boot = S.t - (S.up ?? 0)
   const row = await env.DB.prepare("SELECT j FROM c WHERE id = 2").first()
-  const since = row ? Number(row.j) : 0
-  const cont = !!(o && !S.on && o[0] - boot < 60 && since && since < o[0])
-  const want = S.on || !o ? 0 : cont ? since : o[0]
-  if (want !== since) await env.DB.prepare("INSERT OR REPLACE INTO c VALUES (2, ?)").bind(String(want)).run()
-  return cont ? { ...S, up: S.t - since + 60, p: S.p.map((x) => (x === o ? [since, 0, x[2]] : x)) } : S
+  let m = {}
+  try { m = JSON.parse(row?.j ?? "{}") } catch {}
+  if (typeof m === "number") m = { b: boot, s: m } // старий формат: просто старт відкритого
+  const same = Math.abs((m.b ?? -1e9) - boot) < 30 // t і up з плати гуляють на секунду
+  const c = same ? m.c || 0 : m.s || 0
+  let p = S.p || []
+  if (c) {
+    const i = p.findIndex(([s]) => Math.abs(s - boot) < 60) // «немає світла» одразу після старту = те саме відключення
+    p = i >= 0 ? p.map((x, j) => (j === i ? [c, x[1], x[2]] : x)) : [[c, boot, 0], ...p]
+  }
+  const o = p.find(([, e]) => !e)
+  const next = JSON.stringify({ b: same ? m.b : boot, s: o ? o[0] : 0, c })
+  if (next !== row?.j) await env.DB.prepare("INSERT OR REPLACE INTO c VALUES (2, ?)").bind(next).run()
+  // up з запасом 15 хв: бот не дивиться на переходи графіка раніше за старт сесії
+  return c ? { ...S, up: S.t - c + 900, p } : S
 }
 
 async function history(env) {
