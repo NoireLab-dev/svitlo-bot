@@ -22,7 +22,7 @@
 #endif
 #include "certs.h"
 
-#define FW_VER 12 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
+#define FW_VER 13 // піднімати перед кожним release.sh: плата ставить реліз, лише якщо його номер більший
 
 const char* API = "https://api.github.com/repos/NoireLab-dev/svitlo-bot";
 const String REL = "https://github.com/NoireLab-dev/svitlo-bot/releases/latest/download/";
@@ -48,6 +48,9 @@ float v = 0, recent[5] = {0};
 int ri = 0;
 uint32_t lastOut = 0, lastPatch = 0, lastDispatch = 0, lastOk = 0, lastSample = 0, lastFw = 0;
 bool verified = false;
+// початок відключення (unix) живе в NVS, поки світла немає: інтернет у будинку зникає разом зі світлом,
+// плата за 30 хв без звіту перезапускається і без цього забула б, з котрої години світла немає (19.12)
+uint32_t carry = 0; bool saved = false; // carry: відключення, що почалось до цього старту плати
 
 void endX(uint32_t t) {
   Ep& x = xs[nX - 1];
@@ -99,6 +102,7 @@ void sample() {
     if (inX) endX(up() - 2);
     on = false; onCnt = 0; kick = dirty = true;
     push(outs, nOut, {up() - 2, 0, (uint16_t)lroundf(pk)});
+    if (!saved && base) { cfg.putUInt("os", base + up() - 2); saved = true; }
   } else if (live) offCnt = 0;
   if (!on && live && ++onCnt >= 2) {
     on = true; offCnt = 0; kick = dirty = true;
@@ -106,6 +110,7 @@ void sample() {
     memset(recent, 0, sizeof recent);
   } else if (!live) onCnt = 0;
   if (!on || !live) return;
+  if (saved) { cfg.remove("os"); saved = false; } // світло є: збережений початок більше не потрібен
 
   // напруга поза нормою: початок після 3 с поспіль (одразу будимо бота: до реле лічені секунди), кінець після 60 с у нормі
   bool bad = r > HI || r < LO;
@@ -131,7 +136,7 @@ String eps(Ep* a, int n) {
 
 String snapshot() {
   return String("{\"t\":") + (base + up()) + ",\"up\":" + up() + ",\"on\":" + (on ? 1 : 0) + ",\"v\":" + String(v, 1) +
-         ",\"p\":" + eps(outs, nOut) + ",\"x\":" + eps(xs, nX) + ",\"fw\":" + FW_VER + ",\"pz\":" + (pz ? 1 : 0) + ",\"sw\":" + (sw ? 1 : 0) + ",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
+         ",\"p\":" + eps(outs, nOut) + ",\"x\":" + eps(xs, nX) + ",\"fw\":" + FW_VER + ",\"pz\":" + (pz ? 1 : 0) + ",\"sw\":" + (sw ? 1 : 0) + ",\"ip\":\"" + WiFi.localIP().toString() + "\"" + (carry ? String(",\"c\":") + carry : String("")) + "}";
 }
 
 int gh(const char* method, const String& path, const String& body) {
@@ -201,6 +206,7 @@ void setup() {
   if (cfg.getString("tok") != GH_TOKEN) cfg.putString("tok", GH_TOKEN);
 #endif
   tok = cfg.getString("tok");
+  carry = cfg.getUInt("os", 0); saved = carry;
   pinMode(PZ_PWR, OUTPUT); digitalWrite(PZ_PWR, HIGH);
   sw = cfg.getBool("sw", false); swok = cfg.getBool("swok", false);
   delay(300); pins();

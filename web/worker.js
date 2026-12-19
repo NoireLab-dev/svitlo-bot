@@ -39,7 +39,8 @@ async function stitch(env, S) {
   try { m = JSON.parse(row?.j ?? "{}") } catch {}
   if (typeof m === "number") m = { b: boot, s: m } // старий формат: просто старт відкритого
   const same = Math.abs((m.b ?? -1e9) - boot) < 30 // t і up з плати гуляють на секунду
-  const c = same ? m.c || 0 : m.s || 0
+  // c від плати: початок відключення, яке вона пам'ятає через перезапуск (інтернет зник разом зі світлом); старше доби - не віримо
+  const c = S.c > boot - 86400 && S.c < boot ? S.c : same ? m.c || 0 : m.s || 0
   let p = S.p || []
   if (c) {
     const i = p.findIndex(([s]) => Math.abs(s - boot) < 60) // «немає світла» одразу після старту = те саме відключення
