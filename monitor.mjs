@@ -448,6 +448,8 @@ async function sensor(state) {
     if (/^(o|eon|lo|lon):/.test(k) && mem.done[k] && !msg.delAt && Object.keys(msg.ids).length) msg.delAt = now + 3 * 3600
     // подія так і не закрилась (плата тримає лише 5 останніх, кінця вже не побачимо): за добу «досі немає» - неправда, прибираємо
     if (!mem.done[k] && Object.keys(msg.ids).length && now - Number(k.split(":")[1]) > 86400) msg.delAt ??= now
+    // датчик замовк 20+ хв: незакритий пост про «зараз» («досі є», «досі немає») уже не перевірити, прибираємо (19.12: «досі є» висів, коли плата мовчала з 01:16)
+    if (!mem.done[k] && Object.keys(msg.ids).length && SENSOR?.t && now - SENSOR.t > 1200) msg.delAt ??= now
     if (!msg.delAt || msg.delAt > now) continue
     for (const [cid, id] of Object.entries(msg.ids)) await tg("deleteMessage", { chat_id: cid, message_id: id }).catch((e) => console.log("видалити:", e.message))
     msg.ids = {}; delete msg.delAt
