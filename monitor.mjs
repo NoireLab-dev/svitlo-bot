@@ -83,7 +83,7 @@ function dayBlock(name, date, slots) {
 
 // стан «зараз» з урахуванням завтрашнього дня
 // on = датчик свіжий і бачить світло: тоді «зараз світла немає» за графіком - неправда, графік лише прогноз
-function nowLine(today, tomorrow, nowMin, on, off) {
+function nowLine(today, tomorrow, nowMin, on, off, seen = true) {
   const all = [...(today || Array(48).fill("on")), ...(tomorrow || [])]
   const i = Math.floor(nowMin / 30)
   const cur = all[i]
@@ -93,8 +93,10 @@ function nowLine(today, tomorrow, nowMin, on, off) {
   // датчик бачить, що світла вже немає (08.12: стабілізаційне з 23:01, а за графіком з 23:30)
   if (cur !== "off" && off) return `⚫️ <b>Зараз світла немає</b> (за датчиком)${at ? ` · за графіком вимкнення з ${at}` : ""}`
   if (cur === "off" && on) return `💡 <b>Зараз світло є</b> · за графіком вимкнення${at ? ` до ${at}` : ""}, поки не вимкнули`
-  if (cur === "off") return `⚫️ <b>Зараз світла немає</b>${at ? ` · увімкнення о ${at}` : ""}`
-  return `💡 <b>Зараз світло є</b>${at ? ` · вимкнення о ${at}` : " · відключень не заплановано"}`
+  // датчик не на зв'язку (19.12: Дима вимкнув інвертор, плата згасла) - «зараз» не знаємо, кажемо лише графік
+  const now = seen ? "Зараз" : "За графіком зараз"
+  if (cur === "off") return `⚫️ <b>${now} світла немає</b>${at ? ` · увімкнення о ${at}` : ""}`
+  return `💡 <b>${now} світло є</b>${at ? ` · вимкнення о ${at}` : " · відключень не заплановано"}`
 }
 
 // ---------- картинка ----------
@@ -320,7 +322,7 @@ async function publish(page, state, res, f, joined) {
       dayBlock("Завтра", dTom, tomorrow), "",
       ...(alert ? [alert] : []),
       // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
-      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)),
+      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000), !LIVE || (fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause)),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
     ].join("\n")
@@ -527,6 +529,7 @@ if (process.argv[2] === "test") {
   assert.deepEqual(intervals(s), [{ start: 630, end: 720, kind: "off" }, { start: 1020, end: 1050, kind: "off" }, { start: 1380, end: 1440, kind: "maybe" }])
   assert.equal(nowLine(s, null, 640), "⚫️ <b>Зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 100), "💡 <b>Зараз світло є</b> · вимкнення о 10:30")
+  assert.equal(nowLine(s, null, 640, false, false, false), "⚫️ <b>За графіком зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 600, false, true), "⚫️ <b>Зараз світла немає</b> (за датчиком) · за графіком вимкнення з 10:30")
   assert.equal(nowLine(s, null, 640, true), "💡 <b>Зараз світло є</b> · за графіком вимкнення до 12:00, поки не вимкнули")
   const all = [...s, ...Array(48).fill("on")]
