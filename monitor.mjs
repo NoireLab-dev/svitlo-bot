@@ -84,7 +84,8 @@ function dayBlock(name, date, slots) {
 // стан «зараз» з урахуванням завтрашнього дня
 // on = датчик свіжий і бачить світло: тоді «зараз світла немає» за графіком - неправда, графік лише прогноз
 function nowLine(today, tomorrow, nowMin, on, off, seen = true) {
-  const all = [...(today || Array(48).fill("on")), ...(tomorrow || [])]
+  if (!today) return off ? "⚫️ <b>Зараз світла немає</b> (за датчиком)" : on ? "💡 <b>Зараз світло є</b> (за датчиком)" : ""
+  const all = [...today, ...(tomorrow || [])]
   const i = Math.floor(nowMin / 30)
   const cur = all[i]
   let j = i
@@ -234,6 +235,9 @@ export function schedDiff(prev, cur, nowMin, until = Math.max(1440, nowMin + 360
   return out.sort((x, y) => x[0] - y[0]).map((x) => x[1])
 }
 
+// немає графіка на сьогодні - 48 порожніх слотів, інакше завтрашній день став би сьогоднішнім
+export const twoDays = (c) => [...(c.today || Array(48).fill("on")), ...(c.tomorrow || [])]
+
 // нагадування для 96 слотів (сьогодні + завтра): at = хвилина, коли слати; t = момент переходу
 export function reminders(all, nowMin, t0) {
   const out = []
@@ -279,6 +283,10 @@ async function main() {
     try {
       res = await fetchSchedule(page); f = res.fact
       if (!f?.data) throw new Error("ДТЕК не віддав графік")
+      if (state.staleWarned && OWNER) await tg("sendMessage", { chat_id: OWNER, text: "✅ Графік з ДТЕК знову береться" }).catch(() => {})
+      state.lastOk = Date.now(); state.staleWarned = false
+      const key = `GPV${GROUP}`
+      state.last = { res: { data: { [HOUSE]: res.data?.[HOUSE] } }, f: { today: f.today, update: f.update, data: Object.fromEntries(Object.entries(f.data).map(([t, d]) => [t, { [key]: d?.[key] }])) } }
     } catch (e) {
       // власнику один раз, якщо ДТЕК мовчить понад 30 хв
       console.log("ДТЕК недоступний:", e.message)
@@ -286,11 +294,17 @@ async function main() {
         await tg("sendMessage", { chat_id: OWNER, text: `⚠️ Бот не може взяти графік з ДТЕК понад 30 хв: ${e.message}\nНагадування йдуть за останнім відомим графіком.` })
         state.staleWarned = true
       }
+      // закріп не має застигати на старому «зараз»: малюємо його з останнього відомого графіка, поки в ньому є сьогодні
+      f = null
+      if (state.last?.f.data[new Date().setHours(0, 0, 0, 0) / 1000]) ({ res, f } = state.last)
     }
-    if (f) await publish(page, state, res, f, joined)
+    // картка впала - датчик і нагадування все одно працюють, а запуск лишається червоним
+    let err
+    if (f) await publish(page, state, res, f, joined).catch((e) => { err = e })
     await sensor(state).catch((e) => console.log("датчик:", e.message))
     await remind(state)
     console.log(`підписників: ${Object.keys(state.subs).length}`)
+    if (err) throw err
   } finally {
     saveState(state) // offset зберігаємо навіть при помилці ДТЕК, щоб не загубити /start
     await browser.close()
@@ -302,8 +316,6 @@ export const startsAhead = (d, now = Date.now()) => { const m = d?.match(/(\d+):
 
 // свіжий графік: картки всім, підпис із «зараз»
 async function publish(page, state, res, f, joined) {
-    if (state.staleWarned && OWNER) await tg("sendMessage", { chat_id: OWNER, text: "✅ Графік з ДТЕК знову береться" })
-    state.lastOk = Date.now(); state.staleWarned = false
     const key = `GPV${GROUP}`
     const now = new Date()
     const mid = new Date(now); mid.setHours(0, 0, 0, 0)
@@ -342,7 +354,7 @@ async function publish(page, state, res, f, joined) {
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
       // зміни лише попереду: правка вже минулих годин людей не будить, картка оновлюється тихо
       const both = pTom && tomorrow
-      const ch = p0 === t0 && pToday ? schedDiff([...pToday, ...(both ? pTom : [])], [...today, ...(both ? tomorrow : [])], nowMin) : []
+      const ch = p0 === t0 && pToday && today ? schedDiff([...pToday, ...(both ? pTom : [])], [...today, ...(both ? tomorrow : [])], nowMin) : []
       state.head = pGroup !== GROUP ? `🔁 <b>Уточнили чергу: наш будинок живе за чергою ${GROUP}</b>\n\n`
         : p0 !== t0 ? ""
         : alert && alert !== pAlert && startsAhead(h.start_date) ? "⚠️ <b>Увага, відключення!</b>\n\n"
@@ -441,6 +453,7 @@ async function sensor(state) {
     if (!ok) continue
     msg.text = p.text
     if (p.done) mem.done[p.key] = 1
+    if (p.key.startsWith("w:")) mem.lastWeek = now // лише після відправки: збій Telegram не з'їдає підсумок тижня
     if (p.del) msg.delAt = now + 3600
   }
   // відпрацьовані пости прибираємо з каналу (старі пости реле «уже минуло» - одразу)
@@ -476,7 +489,7 @@ async function remind(state) {
     }
 
     // ДТЕК змінив графік після нагадування (12:50 «о 13:00», а о 12:48 вже перенесли на 14:00): виправляємо нагадування
-    const live = reminders([...(c.today || []), ...(c.tomorrow || [])], nowMin, t0)
+    const live = reminders(twoDays(c), nowMin, t0)
     for (const [cid, sub] of Object.entries(state.subs)) {
       // shortcut: нагадування, надіслані до 04.12 13:00, без remindKey - вважаємо їх про вимкнення; за добу можна прибрати
       const k = sub.remindKey ?? (sub.remindAt && { id: `${sub.remindAt}:10`, t: Math.round((sub.remindAt - t0) / 60), off: true })
@@ -495,7 +508,7 @@ async function remind(state) {
 
     // нагадування: за 30 хв до вимкнення тихо, за 10 хв зі звуком, за 10 хв до увімкнення тихо
     state.sent ??= []
-    const all = [...(c.today || []), ...(c.tomorrow || [])]
+    const all = twoDays(c)
     const due = reminders(all, nowMin, t0).filter((r) => !state.sent.includes(r.id))
     const wait = Math.min(...due.map((r) => r.at - nowMin).filter((d) => d > 0 && d <= 6))
     if (isFinite(wait) && !DRY_RUN) await new Promise((ok) => setTimeout(ok, (wait * 60 - new Date().getSeconds()) * 1000))
@@ -527,6 +540,9 @@ if (process.argv[2] === "test") {
   const assert = (await import("node:assert")).strict
   const s = toSlots({ ...Object.fromEntries(Array.from({ length: 24 }, (_, i) => [i + 1, "yes"])), 11: "second", 12: "no", 18: "first", 24: "maybe" })
   assert.deepEqual(intervals(s), [{ start: 630, end: 720, kind: "off" }, { start: 1020, end: 1050, kind: "off" }, { start: 1380, end: 1440, kind: "maybe" }])
+  assert.equal(nowLine(null, s, 640, true), "💡 <b>Зараз світло є</b> (за датчиком)")
+  assert.equal(nowLine(null, s, 640, false, false), "")
+  assert.equal(twoDays({ today: null, tomorrow: s }).length, 96)
   assert.equal(nowLine(s, null, 640), "⚫️ <b>Зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 100), "💡 <b>Зараз світло є</b> · вимкнення о 10:30")
   assert.equal(nowLine(s, null, 640, false, false, false), "⚫️ <b>За графіком зараз світла немає</b> · увімкнення о 12:00")
@@ -637,6 +653,8 @@ if (process.argv[2] === "test") {
   run({ on: 1, v: 230, p: [[sun - 3600, sun - 3480, 249], [sun - 7200, sun - 5400, 230]], x: [[sun - 9000, sun - 8000, 258]] }, mem, sun - 100)
   r = run({ on: 1, v: 230 }, mem, sun)
   assert.match(r.posts.at(-1).text, /Світла не було: 1 раз, разом 30 хв[\s\S]*реле відключало квартиру з датчиком: 1 раз[\s\S]*максимум 258 В/)
+  assert.equal(run({ on: 1, v: 230 }, mem, sun + 300).posts.length, 1) // не відправилось - пробуємо ще раз
+  mem.lastWeek = sun // ставить sensor() після відправки
   assert.equal(run({ on: 1, v: 230 }, mem, sun + 600).posts.length, 0)
   // ZUBR по низькій: пост «просадка, останній замір 186 В» одразу
   const lowS = { on: 0, v: 0, p: [[tt(14), 0, 186]], x: [[tt(14) - 20, tt(14), 186]] }

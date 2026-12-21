@@ -41,5 +41,5 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -qm "state"
           # якщо поки бот працював у main прилетів код - підтягуємо і пушимо ще раз
-          for i in 1 2 3; do git push -q && exit 0; git pull -q --rebase && sleep $i; done
+          for i in 5 15 30 60; do git push -q && exit 0; git pull -q --rebase || true; sleep $i; done; git push -q && exit 0
           exit 1

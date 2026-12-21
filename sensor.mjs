@@ -186,7 +186,6 @@ function log(S, mem, from) {
 export function weekly(mem, now) {
   const d = new Date(now * 1000), wkKey = `w:${now - (now % 86400)}`
   if (d.getDay() !== 0 || d.getHours() < 20 || mem.lastWeek && now - mem.lastWeek < 5 * 86400) return
-  mem.lastWeek = now
   const L = (mem.log || []).filter((l) => now - l[1] < 7 * 86400 && l[1] >= (mem.logFrom ?? LOG_FROM))
   const isTrip = (l) => l[3] > NORM[1] || (l[3] > 0 && l[3] < NORM[0]) || (l[2] - l[1] < 600 && l[3] >= ZUBR.hi - 15)
   const trips = L.filter((l) => l[0] === "p" && isTrip(l)), outs = L.filter((l) => l[0] === "p" && !isTrip(l) && l[2] - l[1] >= 120)
