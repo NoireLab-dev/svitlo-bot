@@ -46,7 +46,11 @@ export function sensorLine(S, mem, now) {
   return `🔌 За датчиком світло є · напруга ${v} В${v > NORM[1] || v < NORM[0] ? " ⚠️" : ""} (о ${at(S.t)})`
 }
 
-export function sensorPlan(S, slotAt, mem, now) {
+// ДТЕК оголосив для будинку відключення поза графіком («Екстренні відключення», «Аварійні ремонтні роботи») -> { from, to }
+const dt = (d) => { const m = d?.match(/(\d+):(\d+) (\d+)\.(\d+)\.(\d+)/); return m ? new Date(m[5], m[4] - 1, m[3], m[1], m[2]) / 1000 : 0 }
+export const emergency = (h) => /екстрен|аварійн/i.test(h?.sub_type || "") && dt(h.start_date) ? { from: dt(h.start_date), to: dt(h.end_date) } : null
+
+export function sensorPlan(S, slotAt, mem, now, em) {
   const posts = [], owner = []
   mem.done ??= {}; mem.msgs ??= {}; mem.asked ??= {}
 
@@ -75,8 +79,26 @@ export function sensorPlan(S, slotAt, mem, now) {
     posts.push({ key, ...post })
   }
 
+  // 0. аварійне відключення: ДТЕК назвав його сам, з графіком не порівнюємо («пізніше графіка» 24.12 о 14:25 збивало людей).
+  // Пам'ятаємо в mem.em: ДТЕК прибирає оголошення, щойно світло дали
+  mem.em ??= {}
+  for (const [s, e] of outs) {
+    if (em && Math.abs(s - em.from) <= 900) mem.em[s] = em.to
+    if (!(s in mem.em)) continue
+    const to = mem.em[s]
+    let E = Math.floor(now / 1800) * 1800
+    const planned = slotAt(E) === "off"
+    while (slotAt(E) === "off") E += 1800
+    want(`em:${s}`, !e, e ? { text: `💡 Світло дали о ${at(e)} після аварійного відключення (не було з ${at(s)}, за датчиком)`, loud: true, done: true }
+      : { text: `⚠️ Аварійне відключення поза графіком: світла немає з ${at(s)}. ${!to ? "Коли увімкнуть, ДТЕК не каже" : `ДТЕК ${now < to ? "обіцяє" : "обіцяв"} увімкнути до ${at(to)}`}${to && now >= to ? planned ? `, але вже діє вимкнення за графіком до ${at(E)}` : ", але світла досі немає" : ""}`, loud: true })
+  }
+  const isEm = (o) => o && o[0] in mem.em
+  // пост, який порівнював аварійне з графіком (ДТЕК оголосив пізніше, ніж ми написали), прибираємо
+  const drop = (key) => { mem.done[key] = 1; if (mem.msgs[key]) mem.msgs[key].delAt = now }
+
   // 1. світло зникло поза графіком
   for (const [s, e, pk] of outs) {
+    if (isEm([s])) { drop(`o:${s}`); continue }
     if (OFF.includes(slotAt(s)) || OFF.includes(slotAt(s + 900))) continue // за графіком (або трохи раніше)
     const d = (e || now) - s
     // реле ZUBR відрубало квартиру на стрибку: пік перед зникненням або (пік проскочив між замірами) висока напруга і світло повернулось
@@ -127,11 +149,13 @@ export function sensorPlan(S, slotAt, mem, now) {
       const o = outs.find(([s, e]) => s <= T + 600 && (!e || e > T - 900))
       if (o) { // вимкнули вчасно або вже не було; дали раніше графіка - пишемо, коли світло трималось 5 хв і не зникло знову
         const [os, oe] = o
+        if (isEm(o)) { drop(`eon:${T}`); continue }
         if (oe && oe >= T && oe < E - 600 && S.on && now - oe >= 300 && !isMine(os) && !outs.some(([s]) => s > oe && s < E))
           want(`eon:${T}`, now - oe < 1800, { text: `💡 Світло дали о ${at(oe)}, на ${D(E - oe)} раніше графіка: за графіком мали о ${at(E)} (за датчиком)`, loud: true, done: true })
         continue
       }
       const late = outs.find(([s]) => s > T + 600 && s < E)
+      if (isEm(late)) { drop(`lo:${T}`); continue }
       want(`lo:${T}`, late ? now - late[0] < 1800 : now - E < 1800,
         late ? { text: `💡 Світло вимкнули о ${at(late[0])}, на ${D(late[0] - T)} пізніше графіка (за датчиком)`, loud: false, done: true }
         : now < E ? { text: `💡 За графіком світло мали вимкнути о ${at(T)}, але воно досі є (за датчиком)`, loud: false }
@@ -139,6 +163,7 @@ export function sensorPlan(S, slotAt, mem, now) {
     } else {
       const o = outs.find(([s, e]) => s <= T + 600 && (!e || e > T + 600))
       if (!o || isMine(o[0])) continue
+      if (isEm(o)) { drop(`lon:${T}`); continue }
       const [, e] = o
       want(`lon:${T}`, !e || now - e < 1800, e ? { text: `💡 Світло дали о ${at(e)}, на ${D(e - T)} пізніше графіка (за датчиком)`, loud: false, done: true }
         : { text: `⚫️ За графіком світло мали дати о ${at(T)}, але його досі немає: запізнення вже ${D(now - T)} (за датчиком)`, loud: true })
@@ -205,6 +230,6 @@ export function weekly(mem, now) {
 // стара пам'ять (ключі з часом) - геть через 2 доби
 export function prune(mem, now) {
   for (const k of ["done", "msgs"]) for (const key of Object.keys(mem[k] || {})) if (now - Number(key.split(":")[1]) > 2 * 86400) delete mem[k][key]
-  for (const s of Object.keys(mem.asked || {})) if (now - Number(s) > 2 * 86400) delete mem.asked[s]
+  for (const k of ["asked", "em"]) for (const s of Object.keys(mem[k] || {})) if (now - Number(s) > 2 * 86400) delete mem[k][s]
   if (mem.log) mem.log = mem.log.filter((l) => now - l[1] < 8 * 86400)
 }

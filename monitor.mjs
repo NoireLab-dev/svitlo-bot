@@ -4,7 +4,7 @@
 import { chromium } from "playwright"
 import fs from "node:fs"
 import crypto from "node:crypto"
-import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, D } from "./sensor.mjs"
+import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, emergency, D } from "./sensor.mjs"
 
 const { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, DRY_RUN, STATE_KEY } = process.env
 const CITY = process.env.CITY || "м. Ірпінь"
@@ -434,7 +434,7 @@ async function ownerCmd(state, m, q) {
 async function sensor(state) {
   const mem = state.sensor ??= {}, now = Math.floor(Date.now() / 1000)
   const slotAt = (ts) => slotFrom(state.cache, ts) ?? slotFrom(state.prevCache, ts)
-  const { posts, owner } = sensorPlan(SENSOR, slotAt, mem, now)
+  const { posts, owner } = sensorPlan(SENSOR, slotAt, mem, now, emergency(state.last?.res.data[HOUSE]))
   for (const o of owner) {
     if (!OWNER) continue
     const r = await tg("sendMessage", { chat_id: OWNER, text: o.text, reply_markup: kb(o.kb) })
@@ -460,7 +460,7 @@ async function sensor(state) {
   for (const [k, msg] of Object.entries(mem.msgs)) {
     if (k.startsWith("t:") && mem.done[k] && !msg.delAt) msg.delAt = now
     // відхилення від графіка (раніше/пізніше/поза графіком) - новина на кілька годин; історія лишається на сайті. Тижневий підсумок не чіпаємо
-    if (/^(o|eon|lo|lon):/.test(k) && mem.done[k] && !msg.delAt && Object.keys(msg.ids).length) msg.delAt = now + 3 * 3600
+    if (/^(o|eon|lo|lon|em):/.test(k) && mem.done[k] && !msg.delAt && Object.keys(msg.ids).length) msg.delAt = now + 3 * 3600
     // подія так і не закрилась (плата тримає лише 5 останніх, кінця вже не побачимо): за добу «досі немає» - неправда, прибираємо
     if (!mem.done[k] && Object.keys(msg.ids).length && now - Number(k.split(":")[1]) > 86400) msg.delAt ??= now
     // датчик замовк 20+ хв: незакритий пост про «зараз» («досі є», «досі немає») уже не перевірити, прибираємо (19.12: «досі є» висів, коли плата мовчала з 01:16)
@@ -670,5 +670,18 @@ if (process.argv[2] === "test") {
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 30)).owner.length, 0)
   mem = {}; const old = { t: tt(14), on: 1, v: 230 }
   assert.equal(sensorPlan(old, slot, mem, tt(14, 11)).owner.length, 1); assert.equal(sensorPlan(old, slot, mem, tt(14, 20)).owner.length, 0)
+  // 24.12: світло мало зникнути о 10:30, зникло о 11:25 аварійно, ДТЕК обіцяв до 14:00; пост «пізніше графіка» вже висів
+  const em = emergency({ sub_type: "Екстренні відключення (Аварійне без застосування графіку погодинних відключень)", start_date: "11:25 20.11.2026", end_date: "14:00 20.11.2026" })
+  assert.deepEqual(em, { from: tt(11, 25), to: tt(14) })
+  assert.equal(emergency({ sub_type: "Стабілізаційне відключення (Згідно графіку погодинних відключень)", start_date: "11:25 20.11.2026" }), null)
+  mem = { done: {}, msgs: { [`lo:${tt(10, 30)}`]: { ids: { 1: 1 } } } }
+  const emS = (now, e = 0) => sensorPlan({ up: 86400, t: now, on: e ? 1 : 0, v: 0, p: [[tt(11, 25), e, 180]] }, slot, mem, now, e ? null : em)
+  r = emS(tt(12, 15)); mem.msgs[`em:${tt(11, 25)}`] = { ids: {} }
+  assert.deepEqual(r.posts.map((p) => p.text), ["⚠️ Аварійне відключення поза графіком: світла немає з 11:25. ДТЕК обіцяє увімкнути до 14:00"])
+  assert.equal(r.owner.length, 0); assert.equal(mem.msgs[`lo:${tt(10, 30)}`].delAt, tt(12, 15))
+  assert.match(emS(tt(14, 5)).posts[0].text, /обіцяв увімкнути до 14:00, але світла досі немає/)
+  assert.match(emS(tt(17, 10)).posts[0].text, /вже діє вимкнення за графіком до 17:30/)
+  // ДТЕК уже прибрав оголошення, а подія та сама
+  assert.deepEqual(emS(tt(14, 25), tt(14, 20)).posts.map((p) => p.text), ["💡 Світло дали о 14:20 після аварійного відключення (не було з 11:25, за датчиком)"])
   console.log("ok")
 } else await main()
