@@ -35,7 +35,7 @@ export function relay(S, [s, e, pk], now, mem) {
 
 // світла немає в мережі, а не лише в нашій квартирі: не реле, не пауза, триває 10+ хв (як і пост «поза графіком»)
 export function gridOff(S, mem, now) {
-  if (mem?.pause || !fresh(S, now) || S.on) return false
+  if (mem?.pause || mem?.unsure || !fresh(S, now) || S.on) return false
   const o = (S.p || []).find(([, e]) => !e)
   return !!o && now - o[0] >= 600 && !relay(S, o, now, mem)
 }
@@ -48,6 +48,7 @@ export function sensorLine(S, mem, now) {
     // реле стоїть лише в нашій квартирі: у будинку світло є, але напруга небезпечна
     const v = o && relay(S, o, now, mem)
     if (v) return `🛡 Напруга в мережі поза нормою (${v} В): реле в квартирі з датчиком відключило її о ${at(o[0])}`
+    if (mem?.unsure) return ""
     return `🔌 За датчиком світла немає${o ? ` з ${at(o[0])}` : ""}`
   }
   const v = Math.round(S.v)
@@ -57,6 +58,20 @@ export function sensorLine(S, mem, now) {
 // ДТЕК оголосив для будинку відключення поза графіком («Екстренні відключення», «Аварійні ремонтні роботи») -> { from, to }
 const dt = (d) => { const m = d?.match(/(\d+):(\d+) (\d+)\.(\d+)\.(\d+)/); return m ? new Date(m[5], m[4] - 1, m[3], m[1], m[2]) / 1000 : 0 }
 export const emergency = (h) => /екстрен|аварійн/i.test(h?.sub_type || "") && dt(h.start_date) ? { from: dt(h.start_date), to: dt(h.end_date) } : null
+
+// датчик без світла - ще не відключення в будинку: власник, ідучи з дому, інколи вимикає квартиру сам (28.12).
+// Поза графіком віримо, лише коли ДТЕК зараз показує відключення будинку або власник натиснув «Відключення» (mem.ok).
+// Планове оголошення під час вимкнення за графіком не рахуємо: воно не доводить, що світла не буде й після нього
+export function confirm(S, slotAt, mem, now, h) {
+  mem.ok ??= {}; mem.unsure = false
+  const o = S && !S.on && (S.p || []).find(([, e]) => !e)
+  if (!o) return
+  const from = dt(h?.start_date), to = dt(h?.end_date), planned = OFF.includes(slotAt(now))
+  if (from && from <= now && (!to || to > now) && (emergency(h) || !planned)) mem.ok[o[0]] = 1
+  mem.unsure = !planned && !sure(mem, o[0])
+}
+const askKb = (s) => [[{ text: "📢 Відключення, в канал", callback_data: `oc:${s}` }, { text: "🙋 Це я вимкнув", callback_data: `om:${s}` }]]
+const sure = (mem, s) => !!(mem.ok?.[s] || mem.em?.[s] !== undefined || mem.asked?.[s]?.ans === "ch")
 
 export function sensorPlan(S, slotAt, mem, now, em) {
   const posts = [], owner = []
@@ -136,15 +151,14 @@ export function sensorPlan(S, slotAt, mem, now, em) {
     const early = T0 - s <= 3 * 3600 && (!e || e >= T0)
     const key = `o:${s}`, ask = mem.asked[s]
     if (isMine(s) || mem.done[key]) continue
-    if (!ask && !mem.msgs[key]) {
+    if (!ask && !mem.msgs[key] && !sure(mem, s)) {
       // спершу питаємо власника: квартиру міг знеструмити він сам
       if (paused) mem.done[key] = 1
-      else if (now - s < 3 * 3600) owner.push({ ask: s, text: `⚫️ Датчик: світла немає з ${at(s)}, а за графіком воно мало бути.\nЦе відключення чи ви вимкнули квартиру самі? Без відповіді за 10 хв напишу в канал.`,
-        kb: [[{ text: "📢 Відключення, в канал", callback_data: `oc:${s}` }, { text: "🙋 Це я вимкнув", callback_data: `om:${s}` }]] })
+      else if (now - s < 3 * 3600) owner.push({ ask: s, text: `⚫️ Датчик: світла немає з ${at(s)}, а за графіком воно мало бути.\nЦе відключення чи ви вимкнули квартиру самі? Без відповіді напишу в канал, лише якщо відключення підтвердить ДТЕК.`,
+        kb: askKb(s) })
       continue
     }
-    const waited = ask && now - ask.at >= 600
-    if (!mem.msgs[key] && ask?.ans !== "ch" && !(waited && (!e || d >= 600))) continue
+    if (!mem.msgs[key] && !sure(mem, s)) continue
     const ahead = `⚫️ Світло вимкнули о ${at(s)}, на ${D(T0 - s)} раніше графіка: за графіком вимкнення з ${at(T0)} (за датчиком)`
     want(key, true, early ? { text: ahead, loud: !e, done: !!e }
       : e ? { text: `⚫️ Світла не було поза графіком: ${at(s)}–${at(e)}, ${D(d)} (за датчиком)`, loud: false, done: true }
@@ -175,7 +189,11 @@ export function sensorPlan(S, slotAt, mem, now, em) {
       const o = outs.find(([s, e]) => s <= T + 600 && (!e || e > T + 600))
       if (!o || isMine(o[0])) continue
       if (isEm(o)) { drop(`lon:${T}`); continue }
-      const [, e] = o
+      const [s, e] = o
+      if (!paused && !mem.msgs[`lon:${T}`] && !sure(mem, s)) {
+        if (!e && !mem.asked[s] && !owner.some((x) => x.ask === s)) owner.push({ ask: s, text: `⚫️ За графіком світло мали дати о ${at(T)}, а датчик його не бачить.\nУ будинку досі немає чи ви вимкнули квартиру самі? Без відповіді напишу в канал, лише якщо відключення підтвердить ДТЕК.`, kb: askKb(s) })
+        continue
+      }
       want(`lon:${T}`, !e || now - e < 1800, e ? { text: `💡 Світло дали о ${at(e)}, на ${D(e - T)} пізніше графіка (за датчиком)`, loud: false, done: true }
         : { text: `⚫️ За графіком світло мали дати о ${at(T)}, але його досі немає: запізнення вже ${D(now - T)} (за датчиком)`, loud: true })
     }
@@ -243,6 +261,6 @@ export function weekly(mem, now) {
 // стара пам'ять (ключі з часом) - геть через 2 доби
 export function prune(mem, now) {
   for (const k of ["done", "msgs"]) for (const key of Object.keys(mem[k] || {})) if (now - Number(key.split(":")[1]) > 2 * 86400) delete mem[k][key]
-  for (const k of ["asked", "em"]) for (const s of Object.keys(mem[k] || {})) if (now - Number(s) > 2 * 86400) delete mem[k][s]
+  for (const k of ["asked", "em", "ok"]) for (const s of Object.keys(mem[k] || {})) if (now - Number(s) > 2 * 86400) delete mem[k][s]
   if (mem.log) mem.log = mem.log.filter((l) => now - l[1] < 8 * 86400)
 }

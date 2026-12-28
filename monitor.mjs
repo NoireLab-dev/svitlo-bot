@@ -4,7 +4,7 @@
 import { chromium } from "playwright"
 import fs from "node:fs"
 import crypto from "node:crypto"
-import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, emergency, D } from "./sensor.mjs"
+import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, emergency, confirm, D } from "./sensor.mjs"
 
 const { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, DRY_RUN, STATE_KEY } = process.env
 const CITY = process.env.CITY || "м. Ірпінь"
@@ -328,6 +328,7 @@ async function publish(page, state, res, f, joined) {
     const h = res.data?.[HOUSE] || {}
     const alert = h.sub_type ? `⚠️ <b>ДТЕК: ${h.sub_type}</b>${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : ""
     const sig = JSON.stringify([t0, today, tomorrow, alert, GROUP, CARD_V])
+    confirm(SENSOR, slots(state), state.sensor ??= {}, Date.now() / 1000, h)
     const lit = LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, dark = LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)
     const body = [
       `⚡️ <b>${TITLE} · черга ${GROUP}</b>`, "",
@@ -433,10 +434,12 @@ async function ownerCmd(state, m, q) {
 }
 
 // події датчика: питання власнику і пости всім підписникам (редагуємо той самий пост, поки подія триває)
+const slots = (state) => (ts) => slotFrom(state.cache, ts) ?? slotFrom(state.prevCache, ts)
 async function sensor(state) {
   const mem = state.sensor ??= {}, now = Math.floor(Date.now() / 1000)
-  const slotAt = (ts) => slotFrom(state.cache, ts) ?? slotFrom(state.prevCache, ts)
-  const { posts, owner } = sensorPlan(SENSOR, slotAt, mem, now, emergency(state.last?.res.data[HOUSE]))
+  const slotAt = slots(state), h = state.last?.res.data[HOUSE]
+  confirm(SENSOR, slotAt, mem, now, h)
+  const { posts, owner } = sensorPlan(SENSOR, slotAt, mem, now, emergency(h))
   for (const o of owner) {
     if (!OWNER) continue
     const r = await tg("sendMessage", { chat_id: OWNER, text: o.text, reply_markup: kb(o.kb) })
@@ -571,7 +574,7 @@ if (process.argv[2] === "test") {
   assert.equal(startsAhead("18:00 20.11.2026", at), true)
   assert.equal(startsAhead(undefined, at), true)
   // датчик: s = вимкнення 10:30-12:00 і 17:00-17:30
-  const { sensorPlan, sensorLine, gridOff: go } = await import("./sensor.mjs")
+  const { sensorPlan, sensorLine, confirm: conf, gridOff: go } = await import("./sensor.mjs")
   { const S = (p, x = []) => ({ t: 5000, on: 0, v: 0, p, x })
     assert.equal(go(S([[4000, 0, 192]]), {}, 5000), true) // 17 хв без світла, провал 192 В без епізоду - мережа
     assert.equal(go(S([[4800, 0, 0]]), {}, 5000), false) // лише 3 хв - ще не віримо
@@ -584,6 +587,12 @@ if (process.argv[2] === "test") {
   const run = (S, mem, now) => sensorPlan({ up: 86400, ...S, t: now }, slot, mem, now)
   // світло дали із запізненням: спершу «досі немає» гучно, потім той самий пост «дали о 12:40»
   let mem = {}, r = run({ on: 0, v: 0, p: [[tt(10, 30), 0, 0]] }, mem, tt(12, 15))
+  // без підтвердження - лише питання власнику, і так само тихо, коли він повернувся й увімкнув світло
+  assert.equal(r.posts.length, 0); assert.equal(r.owner[0].ask, tt(10, 30))
+  mem.asked[tt(10, 30)] = { at: tt(12, 15) }
+  r = run({ on: 0, v: 0, p: [[tt(10, 30), 0, 0]] }, mem, tt(12, 25)); assert.equal(r.posts.length + r.owner.length, 0)
+  assert.equal(run({ on: 1, v: 230, p: [[tt(10, 30), tt(12, 40), 0]] }, mem, tt(12, 45)).posts.length, 0)
+  mem.asked[tt(10, 30)].ans = "ch"; r = run({ on: 0, v: 0, p: [[tt(10, 30), 0, 0]] }, mem, tt(12, 15))
   assert.deepEqual(r.posts.map((p) => [p.key, p.loud, !!p.done]), [[`lon:${tt(12)}`, true, false]])
   mem.msgs[r.posts[0].key] = { ids: {} }
   r = run({ on: 1, v: 230, p: [[tt(10, 30), tt(12, 40), 0]] }, mem, tt(12, 45))
@@ -591,11 +600,22 @@ if (process.argv[2] === "test") {
   // не вимкнули за графіком
   r = run({ on: 1, v: 229, p: [] }, {}, tt(17, 15))
   assert.deepEqual(r.posts.map((p) => p.key), [`lo:${tt(17)}`])
-  // поза графіком: спершу питання власнику, без відповіді за 10 хв - пост у канал; «це я» - тиша і пауза до світла
+  // поза графіком: спершу питання власнику, без відповіді - пост лише з підтвердженням ДТЕК; «це я» - тиша і пауза до світла
   mem = {}; r = run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 3))
   assert.equal(r.owner[0].ask, tt(14)); assert.equal(r.posts.length, 0)
   mem.asked[tt(14)] = { at: tt(14, 3) }
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 8)).posts.length, 0)
+  { const S = { t: tt(14, 14), on: 0, v: 0, p: [[tt(14), 0, 0]] }, h = (type, a, b) => ({ sub_type: type, start_date: `${a} 20.11.2026`, end_date: `${b} 20.11.2026` })
+    conf(S, slot, mem, tt(14, 14), {})
+    assert.equal(mem.unsure, true); assert.equal(go(S, mem, tt(14, 14)), false); assert.equal(sensorLine(S, mem, tt(14, 14)), "")
+    assert.equal(run(S, mem, tt(14, 14)).posts.length, 0)
+    conf(S, slot, mem, tt(14, 14), h("Стабілізаційне відключення", "10:30", "12:00")); assert.equal(mem.unsure, true) // старе оголошення
+    conf(S, slot, mem, tt(14, 14), h("Стабілізаційне відключення", "14:02", "16:00"))
+    assert.equal(mem.unsure, false); assert.equal(go(S, mem, tt(14, 14)), true)
+    // планове оголошення під час вимкнення за графіком «досі немає» не підтверджує, аварійне - так
+    const P = { on: 0, p: [[tt(10, 30), 0, 0]] }, m = {}
+    conf(P, slot, m, tt(11), h("Стабілізаційне відключення", "10:30", "12:00")); assert.deepEqual([m.unsure, m.ok], [false, {}])
+    conf(P, slot, m, tt(11), h("Аварійні ремонтні роботи", "10:30", "15:00")); conf(P, slot, m, tt(12, 5), {}); assert.equal(m.unsure, false) }
   assert.deepEqual(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 14)).posts.map((p) => p.key), [`o:${tt(14)}`])
   mem = { asked: { [tt(14)]: { at: tt(14, 3), ans: "me" } }, pause: { since: tt(14, 4), until: "on" } }
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 30)).posts.length, 0)
