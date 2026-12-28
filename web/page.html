@@ -150,7 +150,9 @@ function drawChart() {
   for (const t of ticks) g += `<text x="${Math.min(W - 12, Math.max(x0 + 12, X(t)))}" y="${Hh + 14}" font-size="9" text-anchor="middle" fill="var(--mute)">${mode === "day" ? tm(t) : new Date(t * 1000).toLocaleDateString("uk-UA", { weekday: "short", timeZone: "Europe/Kyiv" })}</text>`
   $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${Hh + 20}" role="img" aria-label="Графік напруги за ${mode === "day" ? "24 години" : "7 днів"}">${g}</svg>`
   // підсумок за період
-  const on = rows.filter((r) => r[3]), offMin = (rows.length - on.length) * step / 60
+  // без світла - за подіями, а не за замірами: поки плата без інтернету, замірів немає, а початок і кінець вона пам'ятає
+  const on = rows.filter((r) => r[3]), xs = H.ev.filter(([k]) => k === "x").map((e) => e.slice(1))
+  const offMin = H.ev.reduce((n, [k, s, e, pk]) => k === "p" && !relay(xs, [s, e, pk]) ? n + Math.max(0, (e || now) - Math.max(s, t0)) : n, 0) / 60
   const mins = H.ev.filter(([k, s]) => k === "x" && s > t0).map((e) => e[3])
   const lo = Math.min(...on.map((r) => r[1]), ...mins), hi = Math.max(...on.map((r) => r[2]), ...mins)
   $("stats").innerHTML = on.length ? `<div>Мінімум<b style="color:var(${lo < LO ? "--lo" : "--text"})">${lo} В</b></div><div>Максимум<b style="color:var(${hi > HI ? "--hi" : "--text"})">${hi} В</b></div><div>Без світла<b>${offMin ? dur(offMin * 60) : "0"}</b></div>`
