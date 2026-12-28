@@ -24,12 +24,20 @@ export const slotFrom = (c, ts) => {
 
 export const fresh = (S, now) => !!S?.t && now - S.t < 600
 
-// рядок у підпис закріпу
+// реле чи відключення? вольти, на яких реле в квартирі відрубало світло, або 0. Реле повертає світло за 2 хв спокійної мережі,
+// тож 10+ хв без світла - відключення, навіть із просадкою перед ним (28.12: 171 В і аварія ДТЕК, а закріп годину писав «світло є»).
+// Довше тримає лише справді небезпечна напруга від порога реле; аварію, яку назвав ДТЕК, на реле не списуємо
+export function relay(S, [s, e, pk], now, mem) {
+  if (mem?.em && s in mem.em) return 0
+  if ((e || now) - s >= 600) return pk >= ZUBR.hi ? pk : 0
+  return pk >= WARN[1] ? pk : lowTrip(S, s)
+}
+
 // світла немає в мережі, а не лише в нашій квартирі: не реле, не пауза, триває 10+ хв (як і пост «поза графіком»)
 export function gridOff(S, mem, now) {
   if (mem?.pause || !fresh(S, now) || S.on) return false
   const o = (S.p || []).find(([, e]) => !e)
-  return !!o && now - o[0] >= 600 && o[2] < WARN[1] && !lowTrip(S, o[0])
+  return !!o && now - o[0] >= 600 && !relay(S, o, now, mem)
 }
 
 export function sensorLine(S, mem, now) {
@@ -38,7 +46,7 @@ export function sensorLine(S, mem, now) {
   if (!S.on) {
     const o = (S.p || []).find(([, e]) => !e)
     // реле стоїть лише в нашій квартирі: у будинку світло є, але напруга небезпечна
-    const v = o && (o[2] >= WARN[1] ? o[2] : lowTrip(S, o[0]))
+    const v = o && relay(S, o, now, mem)
     if (v) return `🛡 Напруга в мережі поза нормою (${v} В): реле в квартирі з датчиком відключило її о ${at(o[0])}`
     return `🔌 За датчиком світла немає${o ? ` з ${at(o[0])}` : ""}`
   }
@@ -90,14 +98,17 @@ export function sensorPlan(S, slotAt, mem, now, em) {
     const planned = slotAt(E) === "off"
     while (slotAt(E) === "off") E += 1800
     want(`em:${s}`, !e, e ? { text: `💡 Світло дали о ${at(e)} після аварійного відключення (не було з ${at(s)}, за датчиком)`, loud: true, done: true }
-      : { text: `⚠️ Аварійне відключення поза графіком: світла немає з ${at(s)}. ${!to ? "Коли увімкнуть, ДТЕК не каже" : `ДТЕК ${now < to ? "обіцяє" : "обіцяв"} увімкнути до ${at(to)}`}${to && now >= to ? planned ? `, але вже діє вимкнення за графіком до ${at(E)}` : ", але світла досі немає" : ""}`, loud: true })
+      : { text: `⚠️ Аварійне відключення: світла немає з ${at(s)}. ${!to ? "Коли увімкнуть, ДТЕК не каже" : `ДТЕК ${now < to ? "обіцяє" : "обіцяв"} увімкнути до ${at(to)}`}${to && now >= to ? planned ? `, але вже діє вимкнення за графіком до ${at(E)}` : ", але світла досі немає" : ""}`, loud: true })
   }
   const isEm = (o) => o && o[0] in mem.em
   // пост, який порівнював аварійне з графіком (ДТЕК оголосив пізніше, ніж ми написали), прибираємо
   const drop = (key) => { mem.done[key] = 1; if (mem.msgs[key]) mem.msgs[key].delAt = now }
+  // «схоже, реле» написали одразу, а світла так і немає: це відключення, прибираємо
+  const notRelay = (o) => { if (mem.msgs[`t:${o[0]}`] && !relay(S, o, now, mem)) drop(`t:${o[0]}`) }
 
   // 1. світло зникло поза графіком
   for (const [s, e, pk] of outs) {
+    notRelay([s, e, pk])
     if (isEm([s])) { drop(`o:${s}`); continue }
     if (OFF.includes(slotAt(s)) || OFF.includes(slotAt(s + 900))) continue // за графіком (або трохи раніше)
     const d = (e || now) - s
@@ -106,7 +117,7 @@ export function sensorPlan(S, slotAt, mem, now, em) {
     // просадка: прошивка з fw6 зберігає мінімум перед зникненням; старша - лише епізод низької напруги, що обірвався разом зі світлом
     // останній замір перед зникненням з 250 В або до 210 В = схоже, реле відрубало на перепаді: пишемо одразу (коли роутер на інверторі, плата це бачить наживо)
     const low = lowTrip(S, s)
-    const byPeak = pk >= WARN[1] || low, byDelay = pk >= ZUBR.hi - 15 && d >= ZUBR.back - 20
+    const byPeak = relay(S, [s, e, pk], now, mem), byDelay = pk >= ZUBR.hi - 15 && d >= ZUBR.back - 20
     if (byPeak || (e && d < 600 && byDelay)) {
       // уже є пост-попередження про цей перепад - його й оновлюємо (розділ 3), другого не треба
       if ((S.x || []).some(([xs, xe]) => xe && Math.abs(xe - s) <= 10 && mem.msgs[`x:${xs}`])) continue
@@ -180,6 +191,8 @@ export function sensorPlan(S, slotAt, mem, now, em) {
     }
     // попередження лише поки напруга погана (гучно навіть уночі); скінчилась - той самий пост коротко, і за годину він зникає
     const head = hi ? "⚡️ Висока напруга" : "🔻 Низька напруга", peak = `${hi ? "максимум" : "мінімум"} ${pk} В`
+    const cut = e && !S.on && outs.find(([os]) => Math.abs(os - e) <= 10)
+    if (cut && !relay(S, cut, now, mem)) { drop(key); continue }
     const far = hi ? pk > NORM[1] : pk < NORM[0]
     // скінчилась разом зі світлом - схоже, реле: пост живе, доки світло не повернеться
     want(key, !e, e && !S.on ? { text: `${head} з ${at(s)}, ${peak}, о ${at(e)} світло зникло: схоже, спрацював захист від перепадів. Без реле напруги краще вимкнути чутливу техніку (за датчиком)` }
@@ -212,7 +225,7 @@ export function weekly(mem, now) {
   const d = new Date(now * 1000), wkKey = `w:${now - (now % 86400)}`
   if (d.getDay() !== 0 || d.getHours() < 20 || mem.lastWeek && now - mem.lastWeek < 5 * 86400) return
   const L = (mem.log || []).filter((l) => now - l[1] < 7 * 86400 && l[1] >= (mem.logFrom ?? LOG_FROM))
-  const isTrip = (l) => l[3] > NORM[1] || (l[3] > 0 && l[3] < NORM[0]) || (l[2] - l[1] < 600 && l[3] >= ZUBR.hi - 15)
+  const isTrip = (l) => l[3] >= ZUBR.hi || (l[2] - l[1] < 600 && (l[3] >= ZUBR.hi - 15 || (l[3] > 0 && l[3] <= WARN[0])))
   const trips = L.filter((l) => l[0] === "p" && isTrip(l)), outs = L.filter((l) => l[0] === "p" && !isTrip(l) && l[2] - l[1] >= 120)
   const hi = L.filter((l) => l[0] === "x" && l[3] > NORM[1]), lo = L.filter((l) => l[0] === "x" && l[3] < NORM[0])
   const off = outs.reduce((a, l) => a + l[2] - l[1], 0)

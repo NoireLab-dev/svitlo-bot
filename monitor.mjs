@@ -328,13 +328,15 @@ async function publish(page, state, res, f, joined) {
     const h = res.data?.[HOUSE] || {}
     const alert = h.sub_type ? `⚠️ <b>ДТЕК: ${h.sub_type}</b>${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : ""
     const sig = JSON.stringify([t0, today, tomorrow, alert, GROUP, CARD_V])
+    const lit = LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, dark = LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)
     const body = [
       `⚡️ <b>${TITLE} · черга ${GROUP}</b>`, "",
       dayBlock("Сьогодні", dToday, today), "",
       dayBlock("Завтра", dTom, tomorrow), "",
       ...(alert ? [alert] : []),
       // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
-      nowLine(today, tomorrow, nowMin, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000), !LIVE || (fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause)),
+      // датчик без світла, але ще не ясно, реле це чи відключення (перші 10 хв) - «зараз» не стверджуємо, лише графік
+      nowLine(today, tomorrow, nowMin, lit, dark, !LIVE || lit || dark),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
     ].join("\n")
@@ -573,7 +575,9 @@ if (process.argv[2] === "test") {
   { const S = (p, x = []) => ({ t: 5000, on: 0, v: 0, p, x })
     assert.equal(go(S([[4000, 0, 192]]), {}, 5000), true) // 17 хв без світла, провал 192 В без епізоду - мережа
     assert.equal(go(S([[4800, 0, 0]]), {}, 5000), false) // лише 3 хв - ще не віримо
-    assert.equal(go(S([[4000, 0, 253]]), {}, 5000), false) // реле на стрибку
+    assert.equal(go(S([[4000, 0, 258]]), {}, 5000), false) // реле на стрибку
+    assert.equal(go(S([[4000, 0, 253]]), {}, 5000), true) // нижче порога реле і довго - відключення
+    assert.equal(go({ ...S([[4000, 0, 171]]), x: [[3800, 4000, 171]] }, {}, 5000), true) // 28.12: просадка, потім відключення
     assert.equal(go(S([[4000, 0, 0]]), { pause: {} }, 5000), false) }
   const t0 = new Date(2026, 10, 20).getTime() / 1000, tt = (h, m = 0) => t0 + h * 3600 + m * 60
   const slot = (ts) => slotFrom({ t0, today: s }, ts)
@@ -661,6 +665,14 @@ if (process.argv[2] === "test") {
   r = run(lowS, {}, tt(14, 1))
   assert.match(r.posts[0].text, /просадка напруги: останній замір 186 В, і світло/)
   assert.equal(sensorLine({ t: tt(14, 1), ...lowS }, {}, tt(14, 2)), "🛡 Напруга в мережі поза нормою (186 В): реле в квартирі з датчиком відключило її о 14:00")
+  // 28.12: просадка 171 В, пост «схоже, реле», а світла немає вже 10+ хв - це відключення, пост прибираємо
+  mem = { msgs: { [`x:${tt(14) - 200}`]: { ids: { 1: 1 } }, [`t:${tt(14)}`]: { ids: { 1: 2 } } } }
+  const sag = { on: 0, v: 0, p: [[tt(14), 0, 171]], x: [[tt(14) - 200, tt(14), 171]] }
+  assert.ok(run(sag, mem, tt(14, 5)).posts.some((p) => /захист/.test(p.text)))
+  r = run(sag, mem, tt(14, 12))
+  assert.ok(!r.posts.some((p) => /захист/.test(p.text))); assert.equal(r.owner[0].ask, tt(14))
+  assert.deepEqual(Object.values(mem.msgs).map((m) => m.delAt), [tt(14, 12), tt(14, 12)])
+  assert.equal(sensorLine({ t: tt(14, 12), ...sag }, {}, tt(14, 12)), "🔌 За датчиком світла немає з 14:00")
   // ДТЕК вимкнув: один замір 197 В у мить провалу (04.12 04:06) - це не реле
   r = run({ on: 0, v: 0, p: [[tt(14), 0, 197]] }, {}, tt(14, 1))
   assert.ok(!r.posts.some((p) => /просадка|захист/.test(p.text)))
@@ -677,7 +689,7 @@ if (process.argv[2] === "test") {
   mem = { done: {}, msgs: { [`lo:${tt(10, 30)}`]: { ids: { 1: 1 } } } }
   const emS = (now, e = 0) => sensorPlan({ up: 86400, t: now, on: e ? 1 : 0, v: 0, p: [[tt(11, 25), e, 180]] }, slot, mem, now, e ? null : em)
   r = emS(tt(12, 15)); mem.msgs[`em:${tt(11, 25)}`] = { ids: {} }
-  assert.deepEqual(r.posts.map((p) => p.text), ["⚠️ Аварійне відключення поза графіком: світла немає з 11:25. ДТЕК обіцяє увімкнути до 14:00"])
+  assert.deepEqual(r.posts.map((p) => p.text), ["⚠️ Аварійне відключення: світла немає з 11:25. ДТЕК обіцяє увімкнути до 14:00"])
   assert.equal(r.owner.length, 0); assert.equal(mem.msgs[`lo:${tt(10, 30)}`].delAt, tt(12, 15))
   assert.match(emS(tt(14, 5)).posts[0].text, /обіцяв увімкнути до 14:00, але світла досі немає/)
   assert.match(emS(tt(17, 10)).posts[0].text, /вже діє вимкнення за графіком до 17:30/)
