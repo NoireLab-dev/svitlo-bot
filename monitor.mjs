@@ -18,8 +18,11 @@ const STATE_FILE = "state.bin"
 // знімок датчика з прошивки (змінна репозиторію SENSOR); у публічні логи не друкуємо
 const RAW = (() => { try { return JSON.parse(process.env.SENSOR || "null") } catch { return null } })()
 // сайт склеює відключення через перезапуск плати (вимкнули інвертор) - беремо звідти; сайт ліг або старіший - сирий знімок
-const SENSOR = await fetch("https://svitlo-fortuna.pages.dev/api/now", { signal: AbortSignal.timeout(10000) }).then((r) => r.ok ? r.json() : null).catch(() => null)
+const readSensor = () => fetch("https://svitlo-fortuna.pages.dev/api/now", { signal: AbortSignal.timeout(10000) }).then((r) => r.ok ? r.json() : null).catch(() => null)
   .then((s) => (s?.t >= (RAW?.t ?? 0) - 60 ? s : RAW))
+let SENSOR = await readSensor()
+// після довгого очікування перечитуємо: 29.12 бот 2 хв чекав ДТЕК і написав «світло є» за заміром, старішим за відключення
+const reread = async () => { const s = await readSensor(); if (s?.t >= (SENSOR?.t ?? 0)) SENSOR = s }
 // SENSOR_LIVE=1 - пости датчика в канал і рядок у закріпі; інакше тестовий режим: усе лише власнику з позначкою 🧪
 const LIVE = process.env.SENSOR_LIVE === "1"
 // кнопка під карткою: сторінка з живою напругою (web/, Cloudflare Worker); є і в тестовому режимі датчика
@@ -33,7 +36,7 @@ async function fetchSchedule(page) {
 }
 async function fetchOnce(page) {
   await page.goto("https://www.dtek-krem.com.ua/ua/shutdowns", { waitUntil: "load", timeout: 90000 })
-  const csrf = await (await page.waitForSelector('meta[name="csrf-token"]', { state: "attached", timeout: 60000 })).getAttribute("content")
+  const csrf = await (await page.waitForSelector('meta[name="csrf-token"]', { state: "attached", timeout: 15000 })).getAttribute("content")
   return page.evaluate(async ({ csrf, CITY, STREET }) => {
     const f = new URLSearchParams()
     f.append("method", "getHomeNum")
@@ -253,6 +256,12 @@ export function reminders(all, nowMin, t0) {
   return out
 }
 
+// останній відомий графік, коли ДТЕК не відповідає: доба завжди сьогоднішня, прострочене оголошення прибираємо
+export function staleLast({ res, f }, now, lastOk) {
+  const h = res.data?.[HOUSE], over = h?.end_date && !startsAhead(h.end_date, now)
+  return { res: over ? { data: {} } : res, f: { ...f, today: new Date(now).setHours(0, 0, 0, 0) / 1000, since: now - (lastOk ?? 0) > 30 * 60e3 ? lastOk : 0 } }
+}
+
 // ---------- головне ----------
 async function main() {
   const state = loadState()
@@ -295,9 +304,11 @@ async function main() {
         state.staleWarned = true
       }
       // закріп не має застигати на старому «зараз»: малюємо його з останнього відомого графіка, поки в ньому є сьогодні
+      // а коли сьогодні в ньому немає (ДТЕК лежить з учора) - без графіка, лише за датчиком
       f = null
-      if (state.last?.f.data[new Date().setHours(0, 0, 0, 0) / 1000]) ({ res, f } = state.last)
+      if (state.last) ({ res, f } = staleLast(state.last, Date.now(), state.lastOk))
     }
+    await reread()
     // картка впала - датчик і нагадування все одно працюють, а запуск лишається червоним
     let err
     if (f) await publish(page, state, res, f, joined).catch((e) => { err = e })
@@ -340,6 +351,7 @@ async function publish(page, state, res, f, joined) {
       nowLine(today, tomorrow, nowMin, lit, dark, !LIVE || lit || dark),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
+      ...(f.since ? [`⚠️ <i>Сайт ДТЕК не відповідає боту з ${new Date(f.since).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}, графік міг змінитися</i>`] : []),
     ].join("\n")
 
     const newCard = sig !== state.sig
@@ -516,7 +528,7 @@ async function remind(state) {
     const all = twoDays(c)
     const due = reminders(all, nowMin, t0).filter((r) => !state.sent.includes(r.id))
     const wait = Math.min(...due.map((r) => r.at - nowMin).filter((d) => d > 0 && d <= 6))
-    if (isFinite(wait) && !DRY_RUN) await new Promise((ok) => setTimeout(ok, (wait * 60 - new Date().getSeconds()) * 1000))
+    if (isFinite(wait) && !DRY_RUN) await new Promise((ok) => setTimeout(ok, (wait * 60 - new Date().getSeconds()) * 1000)).then(reread)
     const mNow = DRY_RUN ? nowMin : Math.max(nowMin, new Date().getHours() * 60 + new Date().getMinutes() + shift)
     const r = due.filter((r) => r.at <= mNow).at(-1) // запізнились - шлемо тільки найсвіжіше
     // світло вже дали раніше графіка (датчик бачить, пост «дали раніше» вже є) - «через 10 хв мають увімкнути» не шлемо
@@ -574,6 +586,15 @@ if (process.argv[2] === "test") {
   assert.equal(startsAhead("18:00 20.11.2026", at), true)
   assert.equal(startsAhead(undefined, at), true)
   // датчик: s = вимкнення 10:30-12:00 і 17:00-17:30
+  {
+    const d = new Date(2026, 11, 30, 0, 5), mid = new Date(2026, 11, 30) / 1000
+    const old = { res: { data: { [HOUSE]: { sub_type: "Стабілізаційне", end_date: "23:30 29.12.2026" } } }, f: { today: mid - 86400, update: "x", data: { [mid - 86400]: {} } } }
+    const a = staleLast(old, +d, d - 3600e3)
+    assert.deepEqual([a.f.today, a.f.since, a.res.data], [mid, d - 3600e3, {}]) // нова доба без графіка, оголошення минуло
+    const b = staleLast(old, new Date(2026, 11, 29, 23, 0), +new Date(2026, 11, 29, 22, 50))
+    assert.deepEqual([b.f.since, b.res], [0, old.res]) // ще діє, ДТЕК мовчить лише 10 хв
+    assert.equal(nowLine(null, null, 5, false, false), "")
+  }
   const { sensorPlan, sensorLine, confirm: conf, gridOff: go } = await import("./sensor.mjs")
   { const S = (p, x = []) => ({ t: 5000, on: 0, v: 0, p, x })
     assert.equal(go(S([[4000, 0, 192]]), {}, 5000), true) // 17 хв без світла, провал 192 В без епізоду - мережа
