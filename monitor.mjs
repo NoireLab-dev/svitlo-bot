@@ -31,9 +31,13 @@ const BTN = { reply_markup: JSON.stringify({ inline_keyboard: [[{ text: "⚡️ 
 const DAYS = ["нд", "пн", "вт", "ср", "чт", "пт", "сб"]
 
 // ---------- дані ----------
-async function fetchSchedule(page) {
+async function fetchSchedule(page, once) {
+  if (once) return fetchOnce(page)
   try { return await fetchOnce(page) } catch (e) { console.log("ДТЕК, повтор:", e.message); return fetchOnce(page) }
 }
+// запасне джерело, коли сайт ДТЕК не пускає GitHub: відкритий архів графіків (MIT)
+const readArchive = () => fetch("https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json", { signal: AbortSignal.timeout(10000) })
+  .then((r) => r.ok ? r.json() : null).catch(() => null)
 async function fetchOnce(page) {
   await page.goto("https://www.dtek-krem.com.ua/ua/shutdowns", { waitUntil: "load", timeout: 90000 })
   const csrf = await (await page.waitForSelector('meta[name="csrf-token"]', { state: "attached", timeout: 15000 })).getAttribute("content")
@@ -256,10 +260,16 @@ export function reminders(all, nowMin, t0) {
   return out
 }
 
-// останній відомий графік, коли ДТЕК не відповідає: доба завжди сьогоднішня, прострочене оголошення прибираємо
-export function staleLast({ res, f }, now, lastOk) {
-  const h = res.data?.[HOUSE], over = h?.end_date && !startsAhead(h.end_date, now)
-  return { res: over ? { data: {} } : res, f: { ...f, today: new Date(now).setHours(0, 0, 0, 0) / 1000, since: now - (lastOk ?? 0) > 30 * 60e3 ? lastOk : 0 } }
+// ДТЕК не відповідає: доба завжди сьогоднішня, прострочене оголошення прибираємо, графік з архіву беремо, якщо він новіший за останню відповідь ДТЕК
+export function staleLast({ res, f }, now, lastOk, arc) {
+  const h = res.data?.[HOUSE], over = h?.end_date && !startsAhead(h.end_date, now), key = `GPV${GROUP}`
+  const at = Date.parse(arc?.lastUpdated), days = Object.entries(arc?.fact?.data || {}).filter(([, d]) => d?.[key])
+  if (at > (lastOk ?? 0) && days.length) f = {
+    data: { ...f.data, ...Object.fromEntries(days.map(([t, d]) => [t, { [key]: d[key] }])) },
+    update: arc.fact.update || new Date(at).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", ""),
+    note: arc.meta?.emergency ? "Екстрені відключення: графік не діє, час орієнтовний" : "",
+  }
+  return { res: over ? { data: {} } : res, f: { ...f, today: new Date(now).setHours(0, 0, 0, 0) / 1000 } }
 }
 
 // ---------- головне ----------
@@ -290,7 +300,7 @@ async function main() {
     const page = await browser.newPage()
     let res, f
     try {
-      res = await fetchSchedule(page); f = res.fact
+      res = await fetchSchedule(page, Date.now() - (state.lastOk ?? 0) > 30 * 60e3); f = res.fact
       if (!f?.data) throw new Error("ДТЕК не віддав графік")
       if (state.staleWarned && OWNER) await tg("sendMessage", { chat_id: OWNER, text: "✅ Графік з ДТЕК знову береться" }).catch(() => {})
       state.lastOk = Date.now(); state.staleWarned = false
@@ -306,7 +316,7 @@ async function main() {
       // закріп не має застигати на старому «зараз»: малюємо його з останнього відомого графіка, поки в ньому є сьогодні
       // а коли сьогодні в ньому немає (ДТЕК лежить з учора) - без графіка, лише за датчиком
       f = null
-      if (state.last) ({ res, f } = staleLast(state.last, Date.now(), state.lastOk))
+      if (state.last) ({ res, f } = state.last = staleLast(state.last, Date.now(), state.lastOk, await readArchive()))
     }
     await reread()
     // картка впала - датчик і нагадування все одно працюють, а запуск лишається червоним
@@ -346,12 +356,12 @@ async function publish(page, state, res, f, joined) {
       dayBlock("Сьогодні", dToday, today), "",
       dayBlock("Завтра", dTom, tomorrow), "",
       ...(alert ? [alert] : []),
+      ...(f.note ? [`⚠️ <b>${f.note}</b>`] : []),
       // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
       // датчик без світла, але ще не ясно, реле це чи відключення (перші 10 хв) - «зараз» не стверджуємо, лише графік
       nowLine(today, tomorrow, nowMin, lit, dark, !LIVE || lit || dark),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
-      ...(f.since ? [`⚠️ <i>Сайт ДТЕК не відповідає боту з ${new Date(f.since).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}, графік міг змінитися</i>`] : []),
     ].join("\n")
 
     const newCard = sig !== state.sig
@@ -416,7 +426,7 @@ async function publish(page, state, res, f, joined) {
     state.cache = { t0, today, tomorrow } // для нагадувань, якщо ДТЕК ляже
     // графік для сайту (репо публічне, графік ДТЕК і так публічний): вчора, сьогодні, завтра по 48 півгодин
     const yest = state.prevCache?.t0 === t0 - 86400 ? state.prevCache.today : null
-    fs.writeFileSync("grafik.json", JSON.stringify({ t0, days: [yest, today, tomorrow], upd: f.update, alert: h.sub_type ? `${h.sub_type}${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : "" }))
+    fs.writeFileSync("grafik.json", JSON.stringify({ t0, days: [yest, today, tomorrow], upd: f.update, alert: h.sub_type ? `${h.sub_type}${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : "", note: f.note || "" }))
     console.log(body)
 }
 
@@ -590,9 +600,12 @@ if (process.argv[2] === "test") {
     const d = new Date(2026, 11, 30, 0, 5), mid = new Date(2026, 11, 30) / 1000
     const old = { res: { data: { [HOUSE]: { sub_type: "Стабілізаційне", end_date: "23:30 29.12.2026" } } }, f: { today: mid - 86400, update: "x", data: { [mid - 86400]: {} } } }
     const a = staleLast(old, +d, d - 3600e3)
-    assert.deepEqual([a.f.today, a.f.since, a.res.data], [mid, d - 3600e3, {}]) // нова доба без графіка, оголошення минуло
-    const b = staleLast(old, new Date(2026, 11, 29, 23, 0), +new Date(2026, 11, 29, 22, 50))
-    assert.deepEqual([b.f.since, b.res], [0, old.res]) // ще діє, ДТЕК мовчить лише 10 хв
+    assert.deepEqual([a.f.today, a.res.data], [mid, {}]) // нова доба без графіка, оголошення минуло
+    assert.equal(staleLast(old, new Date(2026, 11, 29, 23, 0), 0).res, old.res) // ще діє
+    const arc = { lastUpdated: new Date(+d - 60e3).toISOString(), meta: { emergency: true }, fact: { update: null, data: { [mid]: { [`GPV${GROUP}`]: { 1: "no" } } } } }
+    const c = staleLast(old, +d, d - 3600e3, arc).f
+    assert.deepEqual([c.data[mid][`GPV${GROUP}`], c.update, !!c.note, !!c.data[mid - 86400]], [{ 1: "no" }, "30.12.2026 00:04", true, true])
+    assert.deepEqual(staleLast(old, +d, +d, arc), a) // відповідь ДТЕК новіша за архів
     assert.equal(nowLine(null, null, 5, false, false), "")
   }
   const { sensorPlan, sensorLine, confirm: conf, gridOff: go } = await import("./sensor.mjs")
