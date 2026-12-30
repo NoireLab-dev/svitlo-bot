@@ -62,12 +62,14 @@ export const emergency = (h) => /екстрен|аварійн/i.test(h?.sub_typ
 // датчик без світла - ще не відключення в будинку: власник, ідучи з дому, інколи вимикає квартиру сам (28.12).
 // Поза графіком віримо, лише коли ДТЕК зараз показує відключення будинку або власник натиснув «Відключення» (mem.ok).
 // Планове оголошення під час вимкнення за графіком не рахуємо: воно не доводить, що світла не буде й після нього
-export function confirm(S, slotAt, mem, now, h) {
+// 30.12: діють екстрені відключення (графік не діє), світло зникло за графіком і не повернулось - це мережа, а не квартира
+export function confirm(S, slotAt, mem, now, h, noGraph) {
   mem.ok ??= {}; mem.unsure = false
   const o = S && !S.on && (S.p || []).find(([, e]) => !e)
   if (!o) return
   const from = dt(h?.start_date), to = dt(h?.end_date), planned = OFF.includes(slotAt(now))
   if (from && from <= now && (!to || to > now) && (emergency(h) || !planned)) mem.ok[o[0]] = 1
+  if (noGraph && OFF.includes(slotAt(o[0] + 900))) mem.ok[o[0]] = 1
   mem.unsure = !planned && !sure(mem, o[0])
 }
 const askKb = (s) => [[{ text: "📢 Відключення, в канал", callback_data: `oc:${s}` }, { text: "🙋 Це я вимкнув", callback_data: `om:${s}` }]]

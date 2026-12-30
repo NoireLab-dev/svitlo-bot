@@ -90,7 +90,7 @@ function dayBlock(name, date, slots) {
 
 // стан «зараз» з урахуванням завтрашнього дня
 // on = датчик свіжий і бачить світло: тоді «зараз світла немає» за графіком - неправда, графік лише прогноз
-function nowLine(today, tomorrow, nowMin, on, off, seen = true) {
+function nowLine(today, tomorrow, nowMin, on, off, seen = true, doubt = false) {
   if (!today) return off ? "⚫️ <b>Зараз світла немає</b> (за датчиком)" : on ? "💡 <b>Зараз світло є</b> (за датчиком)" : ""
   const all = [...today, ...(tomorrow || [])]
   const i = Math.floor(nowMin / 30)
@@ -101,6 +101,8 @@ function nowLine(today, tomorrow, nowMin, on, off, seen = true) {
   // датчик бачить, що світла вже немає (08.12: стабілізаційне з 23:01, а за графіком з 23:30)
   if (cur !== "off" && off) return `⚫️ <b>Зараз світла немає</b> (за датчиком)${at ? ` · за графіком вимкнення з ${at}` : ""}`
   if (cur === "off" && on) return `💡 <b>Зараз світло є</b> · за графіком вимкнення${at ? ` до ${at}` : ""}, поки не вимкнули`
+  // датчик світла не бачить, але це може бути лише квартира власника: «світло є» не стверджуємо (30.12)
+  if (cur !== "off" && doubt) return `❔ <b>За графіком світло мало бути</b>, але чи є воно, не підтверджено${at ? ` · вимкнення о ${at}` : ""}`
   // датчик не на зв'язку (19.12: Дима вимкнув інвертор, плата згасла) - «зараз» не знаємо, кажемо лише графік
   const now = seen ? "Зараз" : "За графіком зараз"
   if (cur === "off") return `⚫️ <b>${now} світла немає</b>${at ? ` · увімкнення о ${at}` : ""}`
@@ -349,7 +351,7 @@ async function publish(page, state, res, f, joined) {
     const h = res.data?.[HOUSE] || {}
     const alert = h.sub_type ? `⚠️ <b>ДТЕК: ${h.sub_type}</b>${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : ""
     const sig = JSON.stringify([t0, today, tomorrow, alert, GROUP, CARD_V])
-    confirm(SENSOR, slots(state), state.sensor ??= {}, Date.now() / 1000, h)
+    confirm(SENSOR, slots(state), state.sensor ??= {}, Date.now() / 1000, h, !!f.note)
     const lit = LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, dark = LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)
     const body = [
       `⚡️ <b>${TITLE} · черга ${GROUP}</b>`, "",
@@ -359,7 +361,7 @@ async function publish(page, state, res, f, joined) {
       ...(f.note ? [`⚠️ <b>${f.note}</b>`] : []),
       // світло «є» за датчиком беремо лише в живому режимі; «немає» не беремо: це може бути реле лише в нашій квартирі
       // датчик без світла, але ще не ясно, реле це чи відключення (перші 10 хв) - «зараз» не стверджуємо, лише графік
-      nowLine(today, tomorrow, nowMin, lit, dark, !LIVE || lit || dark),
+      nowLine(today, tomorrow, nowMin, lit, dark, !LIVE || lit || dark, LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor.pause && state.sensor.unsure),
       ...[LIVE && sensorLine(SENSOR, state.sensor, Date.now() / 1000)].filter(Boolean),
       `<i>ДТЕК оновив ${f.update}</i>`,
     ].join("\n")
@@ -460,7 +462,7 @@ const slots = (state) => (ts) => slotFrom(state.cache, ts) ?? slotFrom(state.pre
 async function sensor(state) {
   const mem = state.sensor ??= {}, now = Math.floor(Date.now() / 1000)
   const slotAt = slots(state), h = state.last?.res.data[HOUSE]
-  confirm(SENSOR, slotAt, mem, now, h)
+  confirm(SENSOR, slotAt, mem, now, h, !!state.last?.f.note)
   const { posts, owner } = sensorPlan(SENSOR, slotAt, mem, now, emergency(h))
   for (const o of owner) {
     if (!OWNER) continue
@@ -575,6 +577,7 @@ if (process.argv[2] === "test") {
   assert.equal(nowLine(s, null, 640, false, false, false), "⚫️ <b>За графіком зараз світла немає</b> · увімкнення о 12:00")
   assert.equal(nowLine(s, null, 600, false, true), "⚫️ <b>Зараз світла немає</b> (за датчиком) · за графіком вимкнення з 10:30")
   assert.equal(nowLine(s, null, 640, true), "💡 <b>Зараз світло є</b> · за графіком вимкнення до 12:00, поки не вимкнули")
+  assert.equal(nowLine(s, null, 750, false, false, false, true), "❔ <b>За графіком світло мало бути</b>, але чи є воно, не підтверджено · вимкнення о 17:00")
   const all = [...s, ...Array(48).fill("on")]
   // 04.12: о 12:50 нагадали «о 13:00», ДТЕК переніс на 14:00 - старе нагадування має зникнути зі списку живих, нове - о 14:00
   { const day = (from) => Array.from({ length: 48 }, (_, i) => i >= from * 2 && i < 40 ? "off" : "on")
@@ -649,7 +652,11 @@ if (process.argv[2] === "test") {
     // планове оголошення під час вимкнення за графіком «досі немає» не підтверджує, аварійне - так
     const P = { on: 0, p: [[tt(10, 30), 0, 0]] }, m = {}
     conf(P, slot, m, tt(11), h("Стабілізаційне відключення", "10:30", "12:00")); assert.deepEqual([m.unsure, m.ok], [false, {}])
-    conf(P, slot, m, tt(11), h("Аварійні ремонтні роботи", "10:30", "15:00")); conf(P, slot, m, tt(12, 5), {}); assert.equal(m.unsure, false) }
+    conf(P, slot, m, tt(11), h("Аварійні ремонтні роботи", "10:30", "15:00")); conf(P, slot, m, tt(12, 5), {}); assert.equal(m.unsure, false)
+    // 30.12: графік не діє, зникло за графіком і не дали - відключення; зникло поза графіком - далі питаємо власника
+    const n = {}; conf(P, slot, n, tt(12, 5), {}); assert.equal(n.unsure, true)
+    conf(P, slot, n, tt(12, 5), {}, true); assert.equal(n.unsure, false)
+    const q = {}; conf(S, slot, q, tt(14, 14), {}, true); assert.equal(q.unsure, true) }
   assert.deepEqual(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 14)).posts.map((p) => p.key), [`o:${tt(14)}`])
   mem = { asked: { [tt(14)]: { at: tt(14, 3), ans: "me" } }, pause: { since: tt(14, 4), until: "on" } }
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 30)).posts.length, 0)
