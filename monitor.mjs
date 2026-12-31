@@ -4,7 +4,7 @@
 import { chromium } from "playwright"
 import fs from "node:fs"
 import crypto from "node:crypto"
-import { sensorPlan, sensorLine, slotFrom, prune, fresh, gridOff, emergency, confirm, D } from "./sensor.mjs"
+import { sensorPlan, sensorLine, slotFrom, prune, fresh, litNow, gridOff, emergency, confirm, D } from "./sensor.mjs"
 
 const { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, DRY_RUN, STATE_KEY } = process.env
 const CITY = process.env.CITY || "м. Ірпінь"
@@ -352,7 +352,7 @@ async function publish(page, state, res, f, joined) {
     const alert = h.sub_type ? `⚠️ <b>ДТЕК: ${h.sub_type}</b>${h.start_date ? ` з ${h.start_date}` : ""}${h.end_date ? ` до ${h.end_date}` : ""}` : ""
     const sig = JSON.stringify([t0, today, tomorrow, alert, GROUP, CARD_V])
     confirm(SENSOR, slots(state), state.sensor ??= {}, Date.now() / 1000, h, !!f.note)
-    const lit = LIVE && fresh(SENSOR, Date.now() / 1000) && !state.sensor?.pause && !!SENSOR.on, dark = LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)
+    const lit = LIVE && litNow(SENSOR, Date.now() / 1000) && !state.sensor?.pause, dark = LIVE && gridOff(SENSOR, state.sensor, Date.now() / 1000)
     const body = [
       `⚡️ <b>${TITLE} · черга ${GROUP}</b>`, "",
       dayBlock("Сьогодні", dToday, today), "",
@@ -713,6 +713,7 @@ if (process.argv[2] === "test") {
   assert.match(r.posts.find((p) => p.key === `lo:${tt(10, 30)}`).text, /вимкнули о 10:50, на 20 хв пізніше графіка/)
   // рядок у закріпі з часом заміру
   assert.equal(sensorLine({ t: tt(18, 50), on: 1, v: 241.4 }, {}, tt(18, 52)), "🔌 За датчиком світло є · напруга 241 В (о 18:50)")
+  assert.equal(sensorLine({ t: tt(18, 50), on: 1, v: 241.4 }, {}, tt(18, 54)), "")
   // тижневий підсумок у неділю ввечері, раз на тиждень (22.11.2026 - неділя)
   mem = { logFrom: 0 }; const sun = tt(48 + 20, 1)
   run({ on: 1, v: 230, p: [[sun - 3600, sun - 3480, 249], [sun - 7200, sun - 5400, 230]], x: [[sun - 9000, sun - 8000, 258]] }, mem, sun - 100)
