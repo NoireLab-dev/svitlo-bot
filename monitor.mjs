@@ -656,7 +656,12 @@ if (process.argv[2] === "test") {
     // 30.12: графік не діє, зникло за графіком і не дали - відключення; зникло поза графіком - далі питаємо власника
     const n = {}; conf(P, slot, n, tt(12, 5), {}); assert.equal(n.unsure, true)
     conf(P, slot, n, tt(12, 5), {}, true); assert.equal(n.unsure, false)
-    const q = {}; conf(S, slot, q, tt(14, 14), {}, true); assert.equal(q.unsure, true) }
+    const q = {}; conf(S, slot, q, tt(14, 14), {}, true); assert.equal(q.unsure, true)
+    // 02.01: зникло за 9 хв до графіка (17:00) - відключення одразу, без 10 хв очікування; стрибок напруги - далі реле
+    const E = (pk) => ({ t: tt(16, 54), on: 0, v: 0, p: [[tt(16, 51), 0, pk]] }), w = {}
+    conf(E(167), slot, w, tt(16, 54), {}); assert.equal(w.unsure, false); assert.equal(go(E(167), w, tt(16, 54)), true)
+    assert.equal(go(E(258), w, tt(16, 54)), false)
+    conf(E(167), slot, w, tt(17, 1), {}); assert.deepEqual([w.unsure, w.early], [false, false]) }
   assert.deepEqual(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 14)).posts.map((p) => p.key), [`o:${tt(14)}`])
   mem = { asked: { [tt(14)]: { at: tt(14, 3), ans: "me" } }, pause: { since: tt(14, 4), until: "on" } }
   assert.equal(run({ on: 0, v: 0, p: [[tt(14), 0, 0]] }, mem, tt(14, 30)).posts.length, 0)

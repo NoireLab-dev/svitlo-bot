@@ -39,7 +39,7 @@ export function relay(S, [s, e, pk], now, mem) {
 export function gridOff(S, mem, now) {
   if (mem?.pause || mem?.unsure || !fresh(S, now) || S.on) return false
   const o = (S.p || []).find(([, e]) => !e)
-  return !!o && now - o[0] >= 600 && !relay(S, o, now, mem)
+  return !!o && now - o[0] >= (mem?.early ? 60 : 600) && !relay(S, o, now, mem)
 }
 
 export function sensorLine(S, mem, now) {
@@ -66,13 +66,15 @@ export const emergency = (h) => /екстрен|аварійн/i.test(h?.sub_typ
 // Планове оголошення під час вимкнення за графіком не рахуємо: воно не доводить, що світла не буде й після нього
 // 30.12: діють екстрені відключення (графік не діє), світло зникло за графіком і не повернулось - це мережа, а не квартира
 export function confirm(S, slotAt, mem, now, h, noGraph) {
-  mem.ok ??= {}; mem.unsure = false
+  mem.ok ??= {}; mem.unsure = mem.early = false
   const o = S && !S.on && (S.p || []).find(([, e]) => !e)
   if (!o) return
   const from = dt(h?.start_date), to = dt(h?.end_date), planned = OFF.includes(slotAt(now))
   if (from && from <= now && (!to || to > now) && (emergency(h) || !planned)) mem.ok[o[0]] = 1
   if (noGraph && OFF.includes(slotAt(o[0] + 900))) mem.ok[o[0]] = 1
-  mem.unsure = !planned && !sure(mem, o[0])
+  // 02.01: вимкнули о 00:50 замість 01:00, а закріп писав «не підтверджено». До 15 хв раніше графіка - це воно й є
+  mem.early = !planned && now < o[0] + 900 && OFF.includes(slotAt(o[0] + 900))
+  mem.unsure = !planned && !mem.early && !sure(mem, o[0])
 }
 const askKb = (s) => [[{ text: "📢 Відключення, в канал", callback_data: `oc:${s}` }, { text: "🙋 Це я вимкнув", callback_data: `om:${s}` }]]
 const sure = (mem, s) => !!(mem.ok?.[s] || mem.em?.[s] !== undefined || mem.asked?.[s]?.ans === "ch")
